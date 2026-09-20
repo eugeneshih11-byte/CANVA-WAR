@@ -278,6 +278,24 @@
     return reward.effectLinesByRank?.[nextRank] || reward.effectLines || [];
   }
 
+  // Build Detail answers what the Run owns now. Reward Cards intentionally use
+  // getNextRewardEffectLines instead, so future-rank copy never leaks onto cards.
+  function getCurrentRewardEffectLines(state, id) {
+    const reward = REWARDS[id];
+    const currentRank = getRewardRank(state, id);
+    if (!reward || currentRank <= 0) return [];
+    if (id === "rapid-fire") return [`+${20 * currentRank}% Attack Rate`];
+    if (id === "heavy-shot") return [`+${currentRank} Player Damage`, `-${8 * currentRank}% Attack Rate`];
+    if (id === "split-shot") return [`+${currentRank} Projectile${currentRank === 1 ? "" : "s"}`,
+      `${SHARED_UPGRADES[id].damageMultipliers[currentRank].toFixed(2)}× damage per projectile`];
+    if (id === "vitality") return [`+${currentRank} Max HP`];
+    if (id === "swift-feet") return [`+${8 * currentRank}% Move Speed`];
+    if (id === "wide-arc") return [`+${10 * currentRank}° sweep half-angle`];
+    if (id === "wide-pattern") return [`Pellet spacing +${SCATTER_EFFECTS.widePatternSpacingDegrees * currentRank}°`];
+    if (id === "deep-bore") return [`+${currentRank} Pierce`];
+    return reward.effectLinesByRank?.[currentRank] || reward.effectLines || [reward.description];
+  }
+
   function isUpgradeCompatible(baseWeapon, upgradeId) {
     if (PASSIVES[upgradeId]) return true;
     return Boolean(baseWeapon && SHARED_UPGRADES[upgradeId]?.compatibleWeaponIds.includes(baseWeapon.id));
@@ -501,7 +519,7 @@
     REWARDS, REWARD_LIST, UPGRADES, UPGRADE_LIST, PLAYER_UPGRADE_IDS,
     createBuildState, getSharedUpgradeRank, getPassiveRank, getWeaponModRank,
     getWeaponEvolution, hasDiscoveredCombo, getUpgradeStacks, getRewardRank,
-    getNextRewardEffectLines,
+    getNextRewardEffectLines, getCurrentRewardEffectLines,
     isUpgradeCompatible, canSelectReward, canSelectUpgrade,
     generateRewardChoices, generateUpgradeChoices, applyReward, applyUpgrade,
     discoverCombos, resolvePlayerStats, resolveWeaponStats, getArcBladeSweep,

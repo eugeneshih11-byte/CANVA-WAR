@@ -30,9 +30,15 @@ const enemyCodexGrid = document.getElementById("enemyCodexGrid");
 const playtestWeaponSelector = document.getElementById("playtestWeaponSelector");
 const backToHubButton = document.getElementById("backToHubButton");
 const hpValue = document.getElementById("hpValue");
+const hpBar = document.getElementById("hpBar");
+const hpBarFill = document.getElementById("hpBarFill");
 const scoreValue = document.getElementById("scoreValue");
 const levelValue = document.getElementById("levelValue");
 const xpValue = document.getElementById("xpValue");
+const xpBar = document.getElementById("xpBar");
+const xpBarFill = document.getElementById("xpBarFill");
+const encounterBar = document.getElementById("encounterBar");
+const encounterBarFill = document.getElementById("encounterBarFill");
 const upgradeOverlay = document.getElementById("upgradeOverlay");
 const upgradeTitle = document.getElementById("upgradeTitle");
 const upgradeMessage = document.getElementById("upgradeMessage");
@@ -44,7 +50,16 @@ const buildDetailButton = document.getElementById("buildDetailButton");
 const buildDetailOverlay = document.getElementById("buildDetailOverlay");
 const buildDetailClose = document.getElementById("buildDetailClose");
 const buildDetailContent = document.getElementById("buildDetailContent");
+const buildDetailPreview = document.getElementById("buildDetailPreview");
 const comboNotification = document.getElementById("comboNotification");
+const pauseOverlay = document.getElementById("pauseOverlay");
+const resumeButton = document.getElementById("resumeButton");
+const slotARow = document.getElementById("slotARow");
+const slotBRow = document.getElementById("slotBRow");
+const deployablesSection = document.getElementById("deployablesSection");
+const playtestHudTools = document.getElementById("playtestHudTools");
+const terminalActions = document.getElementById("terminalActions");
+const terminalBackToHubButton = document.getElementById("terminalBackToHubButton");
 const playtestBuildDemoButton = document.getElementById("playtestBuildDemoButton");
 const playtestWaveComingButton = document.getElementById("playtestWaveComingButton");
 const APP_VIEWS = Object.freeze({
@@ -215,7 +230,10 @@ const weaponEffects = [];
 const pendingLauncherEffects = [];
 let nextWeaponAttackId = 1;
 let isBuildDetailOpen = false;
+let isPauseOpen = false;
 let comboNotificationTimer = 0;
+let victoryPresentationTimer = 0;
+const VICTORY_PRESENTATION_DURATION = 3.5;
 const enemyStats = Object.fromEntries(Object.entries(Encounters.ENEMIES)
   .map(([type, definition]) => [type, definition.stats]));
 const enemyColors = {
@@ -673,8 +691,25 @@ function takeDamage(amount, enemyType) {
     audioManager.play("death");
   }
 }
+function openPause() {
+  if (!isGameStarted || isGameOver || isVictory || isAbandoned || isChoosingUpgrade || isBuildDetailOpen ||
+      isAbandonConfirmOpen || [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) return false;
+  isPauseOpen = true;
+  clearInput();
+  renderAudioSetting();
+  pauseOverlay.hidden = false;
+  resumeButton.focus?.();
+  return true;
+}
+function closePause() {
+  if (!isPauseOpen) return false;
+  isPauseOpen = false;
+  pauseOverlay.hidden = true;
+  clearInput();
+  return true;
+}
 function openAbandon() {
-  if (!isGameStarted || isGameOver || isVictory || isChoosingUpgrade || isAbandoned ||
+  if (!isGameStarted || isGameOver || isVictory || isChoosingUpgrade || isAbandoned || isPauseOpen ||
       [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) return false;
   isAbandonConfirmOpen = true;
   abandonOverlay.hidden = false;
@@ -682,6 +717,7 @@ function openAbandon() {
   document.getElementById("continueButton").focus?.();
   return true;
 }
+resumeButton.addEventListener("click", closePause);
 function closeAbandon() {
   isAbandonConfirmOpen = false;
   returnToHubAfterAbandon = false;
@@ -757,6 +793,8 @@ function showView(view) {
   currentView = view;
   renderMetaView(view);
   if (view === APP_VIEWS.HUB) {
+    isPauseOpen = false;
+    pauseOverlay.hidden = true;
     isGameStarted = false;
     clearBattlefieldRuntime();
   }
@@ -815,13 +853,18 @@ document.getElementById("shopBackButton").addEventListener("click", requestHub);
 document.getElementById("armoryBackButton").addEventListener("click", requestHub);
 document.getElementById("equipmentBackButton").addEventListener("click", requestHub);
 codexBackButton.addEventListener("click", requestHub);
-backToHubButton.addEventListener("click", requestHub);
+backToHubButton.addEventListener("click", () => {
+  closePause();
+  requestHub();
+});
+terminalBackToHubButton.addEventListener("click", requestHub);
 buildDetailButton?.addEventListener("click", () => openBuildDetail());
 buildDetailClose?.addEventListener("click", () => closeBuildDetail());
 if (playtestBuildDemoButton) {
   playtestBuildDemoButton.hidden = !isPlaytestMode;
   playtestBuildDemoButton.addEventListener("click", preparePlaytestBuildDemoStep);
 }
+if (playtestHudTools) playtestHudTools.hidden = !isPlaytestMode;
 if (playtestWaveComingButton) {
   playtestWaveComingButton.hidden = !isPlaytestMode;
   playtestWaveComingButton.addEventListener("click", () => {
@@ -880,7 +923,7 @@ function updateAim(event) {
 
 function canAttack() {
   return currentView === APP_VIEWS.GAME && isGameStarted && !isGameOver && !isVictory && !isChoosingUpgrade &&
-    !isAbandonConfirmOpen && !isBuildDetailOpen && !isAbandoned &&
+    !isAbandonConfirmOpen && !isBuildDetailOpen && !isPauseOpen && !isAbandoned &&
     [RUN_PHASES.WAVE_ACTIVE, RUN_PHASES.BOSS_ACTIVE].includes(runPhase);
 }
 
@@ -1157,7 +1200,7 @@ if (typeof ResizeObserver === "function" && arenaRegion) {
 canvas.addEventListener("click", () => {
   // Click is intentionally not a firing trigger; cadence is owned by Weapon Runtime.
   if (!isGameStarted || isGameOver || isVictory || isChoosingUpgrade || isAbandonConfirmOpen ||
-      isBuildDetailOpen || isAbandoned) {
+      isBuildDetailOpen || isPauseOpen || isAbandoned) {
     return;
   }
 });
@@ -1188,6 +1231,11 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
+  if (isPauseOpen) {
+    if (!event.repeat && key === "escape") closePause();
+    return;
+  }
+
   if (!isGameStarted || isGameOver || isVictory || isAbandoned) {
     return;
   }
@@ -1211,6 +1259,12 @@ document.addEventListener("keydown", (event) => {
   if (key === "b" && !event.repeat) {
     event.preventDefault?.();
     openBuildDetail();
+    return;
+  }
+
+  if (key === "escape" && !event.repeat) {
+    event.preventDefault?.();
+    openPause();
     return;
   }
 
@@ -1273,11 +1327,15 @@ function resetGame() {
   isVictory = false;
   isChoosingUpgrade = false;
   isBuildDetailOpen = false;
+  isPauseOpen = false;
   comboNotificationTimer = 0;
+  victoryPresentationTimer = 0;
   currentUpgradeChoices = [];
   upgradeOverlay.hidden = true;
   upgradeChoices.textContent = "";
   if (buildDetailOverlay) buildDetailOverlay.hidden = true;
+  if (pauseOverlay) pauseOverlay.hidden = true;
+  if (terminalActions) terminalActions.hidden = true;
   if (comboNotification) comboNotification.hidden = true;
   upgradeRng = createUpgradeRng();
   clearWeaponActions({ ready: true });
@@ -1425,9 +1483,21 @@ function updateContinuousEncounter(deltaTime) {
   return fill;
 }
 
+function updateVictoryPresentation(deltaTime) {
+  if (!isVictory || currentView !== APP_VIEWS.GAME) return false;
+  victoryPresentationTimer += Math.max(0, Number.isFinite(deltaTime) ? deltaTime : 0);
+  if (victoryPresentationTimer + 1e-9 < VICTORY_PRESENTATION_DURATION) return false;
+  showView(APP_VIEWS.HUB);
+  return true;
+}
+
 function update(deltaTime) {
-  if (currentView !== APP_VIEWS.GAME || !isGameStarted || isGameOver || isVictory || isChoosingUpgrade ||
-      isAbandonConfirmOpen || isBuildDetailOpen || isAbandoned) {
+  if (currentView !== APP_VIEWS.GAME || !isGameStarted) return;
+  if (isVictory) {
+    updateVictoryPresentation(deltaTime);
+    return;
+  }
+  if (isGameOver || isChoosingUpgrade || isAbandonConfirmOpen || isBuildDetailOpen || isPauseOpen || isAbandoned) {
     return;
   }
   comboNotificationTimer = Math.max(0, comboNotificationTimer - deltaTime);
@@ -1446,6 +1516,7 @@ function update(deltaTime) {
       runPhase = RUN_PHASES.RUN_VICTORY;
       isVictory = true;
       settleRun(RUN_END_REASONS.VICTORY);
+      victoryPresentationTimer = 0;
       audioManager.play("victory");
     }
     return;
@@ -3161,13 +3232,53 @@ function textElement(tagName, className, text) {
   return element;
 }
 
+function renderBuildDetailPreview(detail) {
+  if (!buildDetailPreview || !detail) return;
+  clearElement(buildDetailPreview);
+  const definitionList = document.createElement("dl");
+  const addDetail = (label, value) => {
+    if (!value) return;
+    definitionList.append(textElement("dt", "", label), textElement("dd", "", value));
+  };
+  buildDetailPreview.append(
+    textElement("span", "build-detail-preview-kicker", "ENTRY DETAIL"),
+    textElement("strong", "", detail.name),
+    textElement("span", "build-detail-preview-meta", [detail.type, detail.rank].filter(Boolean).join(" · ")),
+    textElement("p", "", detail.description || "Current Run state."),
+    definitionList
+  );
+  addDetail("CURRENT EFFECT", detail.effect);
+  addDetail("REQUIREMENTS", detail.requirements);
+  addDetail("COMPATIBILITY", detail.compatibility);
+}
+
 function addBuildDetailSection(title, entries) {
   const section = document.createElement("section");
   section.className = "build-detail-section";
   section.dataset.section = title.toLowerCase().replaceAll(" ", "-");
   const list = document.createElement("ul");
-  for (const entry of entries.length ? entries : ["Empty"]) {
-    list.append(textElement("li", entries.length ? "" : "empty", entry));
+  if (!entries.length) {
+    list.append(textElement("li", "empty", title === "Combos" ? "No Combos discovered." : "Empty"));
+  } else {
+    for (const entry of entries) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "build-detail-entry";
+      button.append(textElement("span", "", entry.name), textElement("span", "", entry.label || ""));
+      const reveal = () => {
+        for (const sibling of buildDetailContent.children) for (const row of sibling.children?.[1]?.children || []) {
+          row.children?.[0]?.classList?.remove("is-selected");
+        }
+        button.classList.add("is-selected");
+        renderBuildDetailPreview(entry);
+      };
+      button.addEventListener("pointerenter", reveal);
+      button.addEventListener("focus", reveal);
+      button.addEventListener("click", reveal);
+      item.append(button);
+      list.append(item);
+    }
   }
   section.append(textElement("h3", "", title.toUpperCase()), list);
   buildDetailContent.append(section);
@@ -3178,37 +3289,75 @@ function buildRankLabel(rank) {
   return ["", "I", "II", "III", "IV"][rank] || String(rank);
 }
 
+function formatBuildRequirement(requirement) {
+  const definition = RunBuild.REWARDS[requirement.id] || RunBuild.COMBOS[requirement.id];
+  const name = definition?.name || requirement.id;
+  return requirement.kind === "weapon-evolution" ? name : `${name} Rank ${requirement.rank || 1}`;
+}
+
+function rewardBuildDetail(reward, rank) {
+  const weaponName = reward.weaponId ? Weapons.DEFINITIONS[reward.weaponId]?.name : null;
+  return {
+    name: reward.name,
+    label: `RANK ${buildRankLabel(rank)}`,
+    type: reward.category.replaceAll("-", " ").toUpperCase(),
+    rank: `Rank ${rank} / ${reward.maxRank}`,
+    description: reward.description,
+    effect: RunBuild.getCurrentRewardEffectLines(buildState, reward.id).join(" · "),
+    requirements: reward.requirements?.map(formatBuildRequirement).join(" + ") || "None",
+    compatibility: weaponName || reward.compatibleWeaponIds?.map(id => Weapons.DEFINITIONS[id]?.name).filter(Boolean).join(", ") || "Player"
+  };
+}
+
 function renderBuildDetail() {
   if (!buildDetailContent) return;
   clearElement(buildDetailContent);
-  addBuildDetailSection("Shared Upgrades", Object.values(RunBuild.SHARED_UPGRADES)
-    .filter(item => RunBuild.getSharedUpgradeRank(buildState, item.id) > 0)
-    .map(item => `${item.name} · Rank ${RunBuild.getSharedUpgradeRank(buildState, item.id)}`));
-  for (const slot of weaponSlots) {
+  const playerEntries = [{ name: `Level ${level}`, label: `${formatNumber(player.hp)} / ${formatNumber(player.maxHp)} HP`,
+    type: "PLAYER", rank: `Level ${level}`, description: "Current resolved Player state.",
+    effect: `${formatNumber(playerStats.damage)} Player Damage · ${Math.round(player.speed)} Move Speed · ${formatNumber(player.maxHp)} Max HP`,
+    requirements: "Run progression", compatibility: "All equipped Weapons" }];
+  const weaponEntries = weaponSlots.map((slot, index) => {
     const definition = Weapons.DEFINITIONS[slot.weaponId];
-    const mods = Object.values(RunBuild.WEAPON_MODS)
-      .filter(item => item.weaponId === slot.weaponId && RunBuild.getWeaponModRank(buildState, slot.weaponId, item.id) > 0)
-      .map(item => `${item.displayName} ${buildRankLabel(RunBuild.getWeaponModRank(buildState, slot.weaponId, item.id))}`);
-    const evolutionId = RunBuild.getWeaponEvolution(buildState, slot.weaponId);
-    if (evolutionId) mods.push(`Evolution · ${RunBuild.WEAPON_EVOLUTIONS[evolutionId].displayName}`);
-    addBuildDetailSection(`${definition.name} Mods`, mods);
-  }
+    const resolved = RunBuild.resolveWeaponStats(definition, buildState);
+    return { name: definition.name, label: `SLOT ${index === 0 ? "A" : "B"}${index === activeWeaponSlotIndex ? " · ACTIVE" : ""}`,
+      type: "WEAPON", rank: index === activeWeaponSlotIndex ? "Active" : "Equipped",
+      description: definition.description || `${definition.name} combat profile.`,
+      effect: `${formatNumber(resolved.playerDamage)} Player Damage · ${resolved.fireRate.toFixed(1)}/s · ${resolved.projectileCount} Projectile${resolved.projectileCount === 1 ? "" : "s"}`,
+      requirements: "Equipped in this Run", compatibility: definition.tags?.join(", ") || definition.name };
+  });
+  const sharedEntries = Object.values(RunBuild.SHARED_UPGRADES)
+    .map(item => [item, RunBuild.getSharedUpgradeRank(buildState, item.id)])
+    .filter(([, rank]) => rank > 0).map(([item, rank]) => rewardBuildDetail(item, rank));
+  const modEntries = Object.values(RunBuild.WEAPON_MODS)
+    .map(item => [item, RunBuild.getWeaponModRank(buildState, item.weaponId, item.id)])
+    .filter(([, rank]) => rank > 0).map(([item, rank]) => rewardBuildDetail(item, rank));
+  const evolutionEntries = Object.values(RunBuild.WEAPON_EVOLUTIONS)
+    .filter(item => RunBuild.getWeaponEvolution(buildState, item.weaponId) === item.id)
+    .map(item => rewardBuildDetail(item, 1));
   const passiveEntries = Object.values(RunBuild.PASSIVES)
-    .filter(item => RunBuild.getPassiveRank(buildState, item.id) > 0)
-    .map(item => `${item.name} · Rank ${RunBuild.getPassiveRank(buildState, item.id)}`);
-  while (passiveEntries.length < 3) passiveEntries.push("Empty Passive Slot");
+    .map(item => [item, RunBuild.getPassiveRank(buildState, item.id)])
+    .filter(([, rank]) => rank > 0).map(([item, rank]) => rewardBuildDetail(item, rank));
+  const comboEntries = buildState.discoveredCombos.map(id => {
+    const combo = RunBuild.COMBOS[id];
+    return { name: combo.name, label: "DISCOVERED", type: "COMBO", rank: "Active in this Run",
+      description: combo.description, effect: combo.description,
+      requirements: combo.requirements.map(formatBuildRequirement).join(" + "),
+      compatibility: combo.requirements.map(requirement => requirement.weaponId && Weapons.DEFINITIONS[requirement.weaponId]?.name)
+        .filter(Boolean).join(", ") || "Current Build" };
+  });
+  addBuildDetailSection("Player", playerEntries);
+  addBuildDetailSection("Weapons", weaponEntries);
+  addBuildDetailSection("Shared Upgrades", sharedEntries);
+  addBuildDetailSection("Weapon Mods", modEntries);
+  addBuildDetailSection("Evolutions", evolutionEntries);
   addBuildDetailSection("Passives", passiveEntries);
-  if (buildState.discoveredCombos.length) {
-    addBuildDetailSection("Combos", buildState.discoveredCombos.map(id => {
-      const combo = RunBuild.COMBOS[id];
-      return `${combo.name} · ${combo.description}`;
-    }));
-  }
+  addBuildDetailSection("Combos", comboEntries);
+  renderBuildDetailPreview(playerEntries[0]);
 }
 
 function openBuildDetail() {
   if (!isGameStarted || isGameOver || isVictory || isAbandoned || isChoosingUpgrade ||
-      isAbandonConfirmOpen || [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) return false;
+      isAbandonConfirmOpen || isPauseOpen || [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) return false;
   isBuildDetailOpen = true;
   clearInput();
   renderBuildDetail();
@@ -3229,7 +3378,7 @@ function closeBuildDetail() {
 // Playtest-only deterministic setup for exercising the authored Evolution and
 // Combo through the real Level-Up selection path without a long XP grind.
 function preparePlaytestBuildDemoStep() {
-  if (!isPlaytestMode || !isGameStarted || isChoosingUpgrade || isBuildDetailOpen) return false;
+  if (!isPlaytestMode || !isGameStarted || isChoosingUpgrade || isBuildDetailOpen || isPauseOpen) return false;
   if (weaponSlots.some(slot => slot.weaponId === "scatter")) {
     const steps = [
       { id: "wide-pattern", rank: 2 },
@@ -3238,12 +3387,7 @@ function preparePlaytestBuildDemoStep() {
       { id: "rapid-fire", rank: 2 }
     ];
     const next = steps.find(step => RunBuild.getRewardRank(buildState, step.id) < step.rank);
-    if (!next) {
-      comboNotificationTimer = 2.6;
-      comboNotification.textContent = "COMBO ACTIVE — CROSSFIRE";
-      comboNotification.hidden = false;
-      return true;
-    }
+    if (!next) return false;
     currentUpgradeChoices = [RunBuild.REWARDS[next.id]];
     isChoosingUpgrade = true;
     clearInput();
@@ -3259,12 +3403,7 @@ function preparePlaytestBuildDemoStep() {
       { id: "heavy-shot", rank: 2 }
     ];
     const next = steps.find(step => RunBuild.getRewardRank(buildState, step.id) < step.rank);
-    if (!next) {
-      comboNotificationTimer = 2.6;
-      comboNotification.textContent = "COMBO ACTIVE — KINETIC CASCADE";
-      comboNotification.hidden = false;
-      return true;
-    }
+    if (!next) return false;
     currentUpgradeChoices = [RunBuild.REWARDS[next.id]];
     isChoosingUpgrade = true;
     clearInput();
@@ -3280,12 +3419,7 @@ function preparePlaytestBuildDemoStep() {
       { id: "rapid-fire", rank: 2 }
     ];
     const next = steps.find(step => RunBuild.getRewardRank(buildState, step.id) < step.rank);
-    if (!next) {
-      comboNotificationTimer = 2.6;
-      comboNotification.textContent = "COMBO ACTIVE — DOUBLE TAP";
-      comboNotification.hidden = false;
-      return true;
-    }
+    if (!next) return false;
     currentUpgradeChoices = [RunBuild.REWARDS[next.id]];
     isChoosingUpgrade = true;
     clearInput();
@@ -3301,12 +3435,7 @@ function preparePlaytestBuildDemoStep() {
       { id: "vitality", rank: 2 }
     ];
     const next = steps.find(step => RunBuild.getRewardRank(buildState, step.id) < step.rank);
-    if (!next) {
-      comboNotificationTimer = 2.6;
-      comboNotification.textContent = "COMBO ACTIVE — CHAIN REACTION";
-      comboNotification.hidden = false;
-      return true;
-    }
+    if (!next) return false;
     currentUpgradeChoices = [RunBuild.REWARDS[next.id]];
     isChoosingUpgrade = true;
     clearInput();
@@ -3333,10 +3462,7 @@ function preparePlaytestBuildDemoStep() {
     applyUntil("swift-feet", 1);
     currentUpgradeChoices = [RunBuild.PASSIVES["swift-feet"]];
   } else {
-    comboNotificationTimer = 2.6;
-    comboNotification.textContent = "COMBO ACTIVE — BLADE DANCE";
-    comboNotification.hidden = false;
-    return true;
+    return false;
   }
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[activeWeaponSlotIndex].weaponId], buildState);
   playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
@@ -3374,61 +3500,81 @@ function renderUpgradeChoices() {
 }
 
 function renderBuildPanel() {
-  document.getElementById("buildWeaponName").textContent = weapon.name;
-  document.getElementById("buildDamage").textContent = formatNumber(playerStats.damage);
-  document.getElementById("buildFireRate").textContent = `${weapon.fireRate.toFixed(1)}/s`;
-  document.getElementById("buildProjectileCount").textContent = weapon.projectileCount;
-  document.getElementById("buildMoveSpeed").textContent = Math.round(player.speed);
-  document.getElementById("buildMaxHp").textContent = player.maxHp;
-  if (slotAValue) slotAValue.textContent = Weapons.DEFINITIONS[weaponSlots[0]?.weaponId]?.name || "Empty";
-  if (slotBValue) slotBValue.textContent = Weapons.DEFINITIONS[weaponSlots[1]?.weaponId]?.name || "Empty";
+  if (slotAValue) slotAValue.textContent = Weapons.DEFINITIONS[weaponSlots[0]?.weaponId]?.name || "—";
+  if (slotBValue) slotBValue.textContent = Weapons.DEFINITIONS[weaponSlots[1]?.weaponId]?.name || "—";
   if (activeWeaponValue) activeWeaponValue.textContent = `${activeWeaponSlotIndex === 0 ? "A" : "B"}: ${weapon.name}`;
+  slotARow?.classList?.toggle?.("active", activeWeaponSlotIndex === 0);
+  slotBRow?.classList?.toggle?.("active", activeWeaponSlotIndex === 1);
+  slotARow?.classList?.toggle?.("empty", !weaponSlots[0]);
+  slotBRow?.classList?.toggle?.("empty", !weaponSlots[1]);
+  const deployableSlots = globalThis.CanvaWarDeployables?.getHudSlots?.();
+  const hasDeployableCapability = Array.isArray(deployableSlots) && deployableSlots.length > 0;
+  if (deployablesSection) deployablesSection.hidden = !hasDeployableCapability;
+}
 
-  const list = document.getElementById("buildUpgradeList");
-  clearElement(list);
-  const owned = [];
-  for (const upgrade of Object.values(RunBuild.SHARED_UPGRADES)) {
-    const value = RunBuild.getSharedUpgradeRank(buildState, upgrade.id);
-    if (value) owned.push(`${upgrade.name} ×${value}`);
+function clampRatio(value, maximum) {
+  if (!Number.isFinite(value) || !Number.isFinite(maximum) || maximum <= 0) return 0;
+  return Math.min(1, Math.max(0, value / maximum));
+}
+
+function renderHudMeter(element, fill, value, maximum, valueText) {
+  const ratio = clampRatio(value, maximum);
+  const safeMaximum = Math.max(0, Number.isFinite(maximum) ? maximum : 0);
+  const safeValue = Math.max(0, Math.min(Number.isFinite(value) ? value : 0, safeMaximum));
+  if (fill) fill.style.width = `${ratio * 100}%`;
+  if (element) {
+    element.setAttribute("aria-valuemin", "0");
+    element.setAttribute("aria-valuemax", String(safeMaximum));
+    element.setAttribute("aria-valuenow", String(safeValue));
+    element.setAttribute("aria-valuetext", valueText || `${Math.round(ratio * 100)}%`);
   }
-  for (const passive of Object.values(RunBuild.PASSIVES)) {
-    const value = RunBuild.getPassiveRank(buildState, passive.id);
-    if (value) owned.push(`${passive.name} ×${value}`);
-  }
-  for (const slot of weaponSlots) for (const mod of Object.values(RunBuild.WEAPON_MODS)) {
-    const value = RunBuild.getWeaponModRank(buildState, slot.weaponId, mod.id);
-    if (value) owned.push(`${mod.displayName} ×${value}`);
-  }
-  for (const [weaponId, evolutionId] of Object.entries(buildState.weaponEvolutionByWeaponId)) {
-    owned.push(`${Weapons.DEFINITIONS[weaponId].name} → ${RunBuild.WEAPON_EVOLUTIONS[evolutionId].name}`);
-  }
-  if (owned.length === 0) {
-    list.append(textElement("li", "build-empty", "No upgrades yet."));
-    return;
-  }
-  for (const entry of owned) list.append(textElement("li", "", entry));
-  if (RunBuild.REWARD_LIST.every(reward => !RunBuild.canSelectReward(buildState, reward.id,
-    weaponSlots.map(slot => slot.weaponId)))) {
-    list.append(textElement("li", "build-maxed", "BUILD MAXED"));
-  }
+  return ratio;
 }
 
 function updateHud() {
-  hpValue.textContent = `${player.hp} / ${player.maxHp}`;
+  hpValue.textContent = `${formatNumber(player.hp)} / ${formatNumber(player.maxHp)}`;
+  renderHudMeter(hpBar, hpBarFill, player.hp, player.maxHp, hpValue.textContent);
   scoreValue.textContent = score;
   levelValue.textContent = level;
   xpValue.textContent = `${xp} / ${xpToNextLevel}`;
-  document.getElementById("stageValue").textContent = `STAGE ${stageIndex + 1}`;
-  document.getElementById("waveValue").textContent = runPhase === RUN_PHASES.BOSS_ACTIVE ? "BOSS 1" :
-    `WAVE ${(stageRuntime?.waveIndex ?? 0) + 1} / ${stageRuntime?.definition.waveCount ?? 0}`;
-  backToHubButton.hidden = isChoosingUpgrade || isAbandonConfirmOpen || isBuildDetailOpen ||
-    [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase);
+  renderHudMeter(xpBar, xpBarFill, xp, xpToNextLevel, xpValue.textContent);
+  const stageValue = document.getElementById("stageValue");
+  const waveValue = document.getElementById("waveValue");
+  const waveNumber = (stageRuntime?.waveIndex ?? 0) + 1;
+  const waveCount = stageRuntime?.definition.waveCount ?? 0;
+  encounterBar?.classList?.remove?.("is-preparing", "is-boss");
+  if (runPhase === RUN_PHASES.BOSS_ACTIVE && boss) {
+    stageValue.textContent = "BOSS";
+    waveValue.textContent = `${Math.ceil(Math.max(0, boss.hp))} / ${boss.maxHp}`;
+    encounterBar?.classList?.add?.("is-boss");
+    renderHudMeter(encounterBar, encounterBarFill, boss.hp, boss.maxHp, `Boss HP ${waveValue.textContent}`);
+  } else if (runPhase === RUN_PHASES.WAVE_ACTIVE && encounterController?.phase === ContinuousEncounter.PHASES.WAVE_COMING) {
+    stageValue.textContent = `STAGE ${stageIndex + 1} · WAVE ${waveNumber} INCOMING`;
+    const committed = encounterController.comingCommittedArea;
+    const budget = encounterController.comingBudgetArea;
+    const ratio = renderHudMeter(encounterBar, encounterBarFill, committed, budget, "Reinforcements incoming");
+    waveValue.textContent = `${Math.round(ratio * 100)}%`;
+  } else if (runPhase === RUN_PHASES.WAVE_ACTIVE && encounterController?.waveProgressArmed &&
+      encounterController.target > 0) {
+    stageValue.textContent = `STAGE ${stageIndex + 1} · WAVE ${waveNumber} / ${waveCount}`;
+    waveValue.textContent = `${Math.min(encounterController.progress, encounterController.target)} / ${encounterController.target}`;
+    renderHudMeter(encounterBar, encounterBarFill, encounterController.progress, encounterController.target,
+      `Wave progress ${waveValue.textContent}`);
+  } else {
+    stageValue.textContent = runPhase === RUN_PHASES.INTERMISSION
+      ? `STAGE ${stageIndex + 1} · BOSS INCOMING`
+      : `STAGE ${stageIndex + 1} · WAVE ${Math.min(waveNumber, Math.max(1, waveCount))} / ${waveCount}`;
+    waveValue.textContent = "PREPARING";
+    encounterBar?.classList?.add?.("is-preparing");
+    renderHudMeter(encounterBar, encounterBarFill, 0, 1, "Preparing encounter");
+  }
 }
 
 function updateArenaPresentation() {
   const showIntroduction = runPhase === RUN_PHASES.INTRODUCTION_ACTIVE && currentEnemyIntroduction &&
     !isGameOver && !isVictory && !isAbandoned;
   enemyIntroduction.hidden = !showIntroduction;
+  terminalActions.hidden = !isGameOver && !isVictory && !isAbandoned;
   if (showIntroduction) {
     enemyIntroductionName.textContent = currentEnemyIntroduction.name;
     enemyIntroductionRole.textContent = currentEnemyIntroduction.role;
@@ -3478,20 +3624,13 @@ function drawPhasePresentation() {
   if (isGameOver || isVictory || isAbandoned) {
     title = isAbandoned ? "ABANDONED" : isVictory ? "VICTORY" : "GAME OVER";
     subtitle = lastSettlement ? `Score ${lastSettlement.finalScore} · Points ${lastSettlement.points}` : "No secured checkpoint · Points 0";
-    subtitle += " · Press R to Restart · Back to Hub above";
+    subtitle += isVictory ? " · Returning to Hub…" : " · Press R to Restart";
   }
   if (title) {
     ctx.save(); ctx.fillStyle = "rgba(17, 24, 39, 0.88)"; ctx.fillRect(40, 230, 720, 140);
     ctx.fillStyle = "#ffffff"; ctx.textAlign = "center";
     ctx.font = "40px sans-serif"; ctx.fillText(title, 400, 290);
     ctx.font = "20px sans-serif"; ctx.fillText(subtitle, 400, 335); ctx.restore();
-  }
-  if (runPhase === RUN_PHASES.BOSS_ACTIVE && boss && !isGameOver && !isAbandoned) {
-    ctx.save(); ctx.fillStyle = "#111827"; ctx.fillRect(180, 12, 440, 48);
-    ctx.fillStyle = "#ffffff"; ctx.font = "18px sans-serif"; ctx.textAlign = "center";
-    ctx.fillText("BOSS 1", 400, 33);
-    ctx.fillStyle = "#4b5563"; ctx.fillRect(200, 42, 400, 8);
-    ctx.fillStyle = "#a855f7"; ctx.fillRect(200, 42, 400 * Math.max(0, boss.hp / boss.maxHp), 8); ctx.restore();
   }
 }
 

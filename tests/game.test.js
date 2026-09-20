@@ -33,9 +33,11 @@ globalThis.__gameTest = {
   keys,
   listeners: globalThis.__listeners,
   elements: globalThis.__elements,
+  audioManager,
   resetGame,
   startGameplay, showView, requestHub,
   startWave, startBossEncounter, completeBossEncounter, updateLevel, openAbandon, closeAbandon, abandonRun,
+  openPause, closePause, updateVictoryPresentation,
   handleLogicalWaveComplete, updateContinuousEncounter,
   updateBullets, positionEnemyForSpawn, isValidSpawnPosition, tryMoveEnemy,
   recoverEnemyOverlap, resolveEnemyEnemyOverlaps, moveEnemyCharge, moveBossCharge,
@@ -143,6 +145,9 @@ globalThis.__gameTest = {
       isVictory,
       isChoosingUpgrade,
       isBuildDetailOpen,
+      isPauseOpen,
+      victoryPresentationTimer,
+      comboNotificationTimer,
       score,
       level,
       xp,
@@ -165,6 +170,7 @@ globalThis.__gameTest = {
     if ("isAbandoned" in values) isAbandoned = values.isAbandoned;
     if ("isChoosingUpgrade" in values) isChoosingUpgrade = values.isChoosingUpgrade;
     if ("isBuildDetailOpen" in values) isBuildDetailOpen = values.isBuildDetailOpen;
+    if ("isPauseOpen" in values) isPauseOpen = values.isPauseOpen;
     if ("score" in values) score = values.score;
     if ("level" in values) level = values.level;
     if ("xp" in values) xp = values.xp;
@@ -302,9 +308,15 @@ function loadGame(initialStorage = {}, options = {}) {
     armoryWeaponName: createElement("armoryWeaponName"),
     equipmentStatus: createElement("equipmentStatus"),
     hpValue: createElement("hpValue"),
+    hpBar: createElement("hpBar"),
+    hpBarFill: createElement("hpBarFill"),
     scoreValue: createElement("scoreValue"),
     levelValue: createElement("levelValue"),
     xpValue: createElement("xpValue"),
+    xpBar: createElement("xpBar"),
+    xpBarFill: createElement("xpBarFill"),
+    encounterBar: createElement("encounterBar"),
+    encounterBarFill: createElement("encounterBarFill"),
     stageValue: createElement("stageValue"),
     waveValue: createElement("waveValue"),
     abandonOverlay: createElement("abandonOverlay"),
@@ -328,7 +340,16 @@ function loadGame(initialStorage = {}, options = {}) {
     buildDetailOverlay: createElement("buildDetailOverlay"),
     buildDetailClose: createElement("buildDetailClose"),
     buildDetailContent: createElement("buildDetailContent"),
+    buildDetailPreview: createElement("buildDetailPreview"),
     comboNotification: createElement("comboNotification"),
+    pauseOverlay: createElement("pauseOverlay"),
+    resumeButton: createElement("resumeButton"),
+    slotARow: createElement("slotARow"),
+    slotBRow: createElement("slotBRow"),
+    deployablesSection: createElement("deployablesSection"),
+    playtestHudTools: createElement("playtestHudTools"),
+    terminalActions: createElement("terminalActions"),
+    terminalBackToHubButton: createElement("terminalBackToHubButton"),
     playtestBuildDemoButton: createElement("playtestBuildDemoButton"),
     playtestWaveComingButton: createElement("playtestWaveComingButton"),
     arenaRegion: createElement("arenaRegion"),
@@ -379,6 +400,10 @@ function loadGame(initialStorage = {}, options = {}) {
   elements.abandonOverlay.hidden = true;
   elements.upgradeOverlay.hidden = true;
   elements.buildDetailOverlay.hidden = true;
+  elements.pauseOverlay.hidden = true;
+  elements.deployablesSection.hidden = true;
+  elements.playtestHudTools.hidden = true;
+  elements.terminalActions.hidden = true;
   elements.comboNotification.hidden = true;
   elements.playtestBuildDemoButton.hidden = true;
   elements.playtestWaveComingButton.hidden = true;
@@ -890,7 +915,9 @@ function testTerminalStatesReturnToHubAfterSettlement() {
       : game.settlement.RUN_END_REASONS.DEATH);
     game.setState({ isGameOver: endState === "gameOver", isVictory: endState === "victory" });
     const settlement = game.getLastSettlement();
-    game.listeners["backToHubButton:click"]();
+    game.updateArenaPresentation();
+    assert.equal(game.elements.terminalActions.hidden, false);
+    game.listeners["terminalBackToHubButton:click"]();
     assert.equal(game.getCurrentView(), "hub");
     assert.equal(game.getLastSettlement(), settlement);
     assert.equal(game.getBattlefieldRuntime(), null);
@@ -906,12 +933,17 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260920-telemetry-bridge"/);
+  assert.match(indexSource, /href="style\.css\?v=20260920-battlefield-hud"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
   assert.match(indexSource, /id="upgradeChoices"/);
-  assert.match(indexSource, /id="buildUpgradeList"/);
+  assert.match(indexSource, /id="hpBar"/);
+  assert.match(indexSource, /id="xpBar"/);
+  assert.match(indexSource, /id="encounterBar"/);
+  assert.match(indexSource, /id="pauseOverlay"/);
+  assert.match(indexSource, /<h2 id="buildTitle">LOADOUT<\/h2>/);
+  assert.doesNotMatch(indexSource, /id="buildDamage"|id="buildFireRate"|id="buildUpgradeList"/);
   assert.match(indexSource, /id="arenaRegion"/);
   assert.match(indexSource, /id="canvasStage"/);
   assert.match(indexSource, /id="intermissionBanner"/);
@@ -926,7 +958,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260920-telemetry-bridge";
+  const scriptVersion = "20260920-battlefield-hud";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
   assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js",
@@ -1941,31 +1973,29 @@ test("Escape cannot dismiss a Level choice and exhausted Builds resume safely", 
   game.updateLevel();
   assert.equal(game.getState().level, 2);
   assert.equal(game.getState().isChoosingUpgrade, false);
-  assert.match(game.elements.buildUpgradeList.textContent, /BUILD MAXED/);
+  assert.equal(game.currentUpgradeChoices.length, 0);
+  assert.equal(game.elements.slotAValue.textContent, "Starter");
 });
 
-test("Build panel lists owned Upgrades only and displays resolved combat stats", () => {
+test("Loadout rail stays compact while Build Detail owns resolved combat information", () => {
   const game = loadGame(); startGame(game);
-  assert.equal(game.elements.buildUpgradeList.children.length, 1);
-  assert.equal(game.elements.buildUpgradeList.children[0].textContent, "No upgrades yet.");
+  assert.equal(game.elements.slotAValue.textContent, "Starter");
+  assert.equal(game.elements.slotBValue.textContent, "—");
+  assert.equal(game.elements.slotARow.classList.contains("active"), true);
+  assert.equal(game.elements.slotBRow.classList.contains("active"), false);
+  assert.equal(game.elements.deployablesSection.hidden, true);
 
   game.player.hp = 3;
   selectUpgrade(game, "heavy-shot");
   selectUpgrade(game, "vitality");
   selectUpgrade(game, "swift-feet");
   assert.equal(game.player.hp, 4);
-  assert.equal(game.elements.buildWeaponName.textContent, "Starter");
-  assert.equal(game.elements.buildDamage.textContent, "3");
-  assert.equal(game.elements.buildFireRate.textContent, "3.7/s");
-  assert.equal(game.elements.buildProjectileCount.textContent, "1");
-  assert.equal(game.elements.buildMoveSpeed.textContent, "259");
-  assert.equal(game.elements.buildMaxHp.textContent, "6");
-  assert.equal(game.elements.buildUpgradeList.children.length, 3);
-  const ownedText = game.elements.buildUpgradeList.textContent;
-  assert.match(ownedText, /Heavy Shot ×1/);
-  assert.match(ownedText, /Vitality ×1/);
-  assert.match(ownedText, /Swift Feet ×1/);
-  assert.doesNotMatch(ownedText, /Rapid Fire|Split Shot/);
+  assert.equal(game.elements.slotAValue.textContent, "Starter");
+  game.openBuildDetail();
+  assert.match(game.elements.buildDetailContent.textContent, /Heavy Shot/);
+  assert.match(game.elements.buildDetailContent.textContent, /Vitality/);
+  assert.match(game.elements.buildDetailContent.textContent, /Swift Feet/);
+  assert.match(game.elements.buildDetailPreview.textContent, /3 Player Damage.*259 Move Speed.*6 Max HP/);
 });
 
 test("restart clears the Run Build and restores its panel", () => {
@@ -1976,12 +2006,10 @@ test("restart clears the Run Build and restores its panel", () => {
   game.setState({ isGameOver: true });
   game.listeners.keydown({ key: "r", repeat: false });
   assertResetState(game);
-  assert.equal(game.elements.buildWeaponName.textContent, "Starter");
-  assert.equal(game.elements.buildDamage.textContent, "2");
-  assert.equal(game.elements.buildFireRate.textContent, "4.0/s");
-  assert.equal(game.elements.buildProjectileCount.textContent, "1");
-  assert.equal(game.elements.buildUpgradeList.children.length, 1);
-  assert.equal(game.elements.buildUpgradeList.children[0].textContent, "No upgrades yet.");
+  assert.equal(game.elements.slotAValue.textContent, "Starter");
+  assert.equal(game.elements.slotBValue.textContent, "—");
+  game.openBuildDetail();
+  assert.doesNotMatch(game.elements.buildDetailContent.textContent, /Rapid Fire|Split Shot/);
 });
 
 test("one shared Upgrade state follows both equipped Weapons without duplication", () => {
@@ -2016,7 +2044,10 @@ test("Build Detail pauses simulation and reveals COMBOS only after discovery", (
   assert.equal(game.getState().isBuildDetailOpen, true);
   game.update(1);
   assert.equal(game.player.x, beforeX);
-  assert.equal(game.elements.buildDetailContent.children.some(section => section.dataset.section === "combos"), false);
+  const undiscoveredCombos = game.elements.buildDetailContent.children.find(section => section.dataset.section === "combos");
+  assert.ok(undiscoveredCombos);
+  assert.match(undiscoveredCombos.textContent, /No Combos discovered/);
+  assert.doesNotMatch(undiscoveredCombos.textContent, /Blade Dance/);
   game.closeBuildDetail();
   game.configureWeaponLoadout(["arc-blade"]);
   game.setBuildState({ sharedUpgrades: { "rapid-fire": 2 },
@@ -2027,7 +2058,93 @@ test("Build Detail pauses simulation and reveals COMBOS only after discovery", (
   const combos = game.elements.buildDetailContent.children.find(section => section.dataset.section === "combos");
   assert.ok(combos);
   assert.match(combos.textContent, /Blade Dance/);
-  assert.match(combos.textContent, /every 2nd/i);
+  combos.children[1].children[0].children[0].dispatch("pointerenter");
+  assert.match(game.elements.buildDetailPreview.textContent, /every 2nd/i);
+  assert.match(game.elements.buildDetailPreview.textContent, /Cyclone Blade.*Swift Feet Rank 2/);
+});
+
+test("combat HUD clamps HP, XP, Wave Coming, Wave Progress, and Boss HP presentation", () => {
+  const game = loadGame(); startGame(game);
+  game.player.hp = 2.5;
+  game.setState({ level: 3, xp: 4, xpToNextLevel: 10 });
+  const controller = game.getState().encounterController;
+  Object.assign(controller, { phase: "NORMAL", waveProgressArmed: true, progress: 4, target: 10 });
+  game.updateHud();
+  assert.equal(game.elements.hpValue.textContent, "2.5 / 5");
+  assert.equal(game.elements.hpBarFill.style.width, "50%");
+  assert.equal(game.elements.xpBarFill.style.width, "40%");
+  assert.match(game.elements.stageValue.textContent, /STAGE 1 · WAVE 1 \/ 5/);
+  assert.equal(game.elements.waveValue.textContent, "4 / 10");
+  assert.equal(game.elements.encounterBarFill.style.width, "40%");
+
+  Object.assign(controller, { phase: "WAVE_COMING", waveProgressArmed: false,
+    comingCommittedArea: 25, comingBudgetArea: 100 });
+  game.updateHud();
+  assert.match(game.elements.stageValue.textContent, /WAVE 1 INCOMING/);
+  assert.equal(game.elements.encounterBarFill.style.width, "25%");
+  assert.doesNotMatch(game.elements.stageValue.textContent + game.elements.waveValue.textContent, /SETTLING|ARMED|N_ref/);
+
+  game.setState({ xp: Number.POSITIVE_INFINITY, xpToNextLevel: Number.NaN });
+  Object.assign(controller, { phase: "SETTLING", comingCommittedArea: 0, comingBudgetArea: 0 });
+  game.updateHud();
+  assert.equal(game.elements.xpBarFill.style.width, "0%");
+  assert.equal(game.elements.xpBar.getAttribute("aria-valuemax"), "0");
+  assert.equal(game.elements.xpBar.getAttribute("aria-valuenow"), "0");
+  assert.equal(game.elements.encounterBarFill.style.width, "0%");
+  assert.equal(game.elements.waveValue.textContent, "PREPARING");
+
+  game.setState({ runPhase: "BOSS_ACTIVE", boss: makeBoss({ hp: 35, maxHp: 100 }) });
+  game.updateHud();
+  assert.equal(game.elements.stageValue.textContent, "BOSS");
+  assert.equal(game.elements.encounterBarFill.style.width, "35%");
+  assert.equal(game.elements.encounterBar.classList.contains("is-boss"), true);
+});
+
+test("ESC Pause freezes simulation, owns audio controls, and routes Back to Hub through Abandon", () => {
+  const game = loadGame(); startGame(game);
+  const beforeX = game.player.x;
+  game.keys.d = true;
+  game.listeners.keydown({ key: "Escape", repeat: false, preventDefault() {} });
+  assert.equal(game.getState().isPauseOpen, true);
+  assert.equal(game.elements.pauseOverlay.hidden, false);
+  assert.deepEqual({ ...game.keys }, { w: false, a: false, s: false, d: false });
+  game.update(1);
+  assert.equal(game.player.x, beforeX);
+
+  game.elements.masterVolume.value = "0.35";
+  game.listeners["masterVolume:input"]();
+  assert.equal(game.audioManager.getSettings().masterVolume, 0.35);
+  game.listeners["audioMuteButton:click"]();
+  assert.equal(game.audioManager.getSettings().masterMuted, true);
+
+  game.listeners["backToHubButton:click"]();
+  assert.equal(game.getState().isPauseOpen, false);
+  assert.equal(game.getState().isAbandonConfirmOpen, true);
+  assert.equal(game.getCurrentView(), "game");
+});
+
+test("Victory settles once before a bounded delta-time presentation and returns to Hub automatically", () => {
+  const game = loadGame(); startGame(game);
+  game.settlement.awardScore(game.getRunSettlementState(), game.settlement.SCORE_TYPES.ENEMY_KILL, 1000);
+  game.setState({ score: 1000, runPhase: "STAGE_REWARD" });
+  game.update(0);
+  assert.equal(game.getState().isVictory, true);
+  const settlement = game.getLastSettlement();
+  const points = game.getSaveData().progression.points;
+  const totalRuns = game.getSaveData().statistics.totalRuns;
+  assert.ok(settlement);
+  assert.equal(points, settlement.points);
+  assert.equal(game.getCurrentView(), "game");
+
+  game.update(3.49);
+  assert.equal(game.getCurrentView(), "game");
+  assert.equal(game.getLastSettlement(), settlement);
+  game.update(0.01);
+  assert.equal(game.getCurrentView(), "hub");
+  assert.equal(game.getSaveData().progression.points, points);
+  assert.equal(game.getSaveData().statistics.totalRuns, totalRuns);
+  assert.equal(game.settleRun(game.settlement.RUN_END_REASONS.VICTORY), settlement);
+  assert.equal(game.getSaveData().progression.points, points);
 });
 
 test("Cyclone full sweep damages each target once and Blade Dance changes cadence", () => {
@@ -2684,7 +2801,8 @@ test("Wave denominator and Boss transition use synthetic stage waveCount data", 
   state.stageRuntime.waveIndex = 1;
   game.setState({ runPhase: "INTERMISSION", intermissionTimer: 0 });
   game.updateHud();
-  assert.equal(game.elements.waveValue.textContent, "WAVE 2 / 2");
+  assert.equal(game.elements.stageValue.textContent, "STAGE 1 · BOSS INCOMING");
+  assert.equal(game.elements.waveValue.textContent, "PREPARING");
   game.update(game.encounters.CONFIG.intermission);
   assert.equal(game.getState().runPhase, "BOSS_ACTIVE");
 });
@@ -3230,6 +3348,8 @@ test("two-slot loadout caps at two and preserves independent cooldowns across Q 
   game.listeners.keydown({ key: "q", repeat: false, preventDefault() {} });
   assert.equal(game.activeWeaponSlotIndex, 1);
   assert.equal(game.weapon.id, "piercer");
+  assert.equal(game.elements.slotARow.classList.contains("active"), false);
+  assert.equal(game.elements.slotBRow.classList.contains("active"), true);
   assert.equal(game.weaponSlots[1].runtime.timeUntilNextShot, 0);
   pressPrimary(game); releasePrimary(game);
   assert.equal(game.bullets.length, 6);
@@ -3240,6 +3360,8 @@ test("two-slot loadout caps at two and preserves independent cooldowns across Q 
   assert.equal(game.elements.slotAValue.textContent, "Scatter");
   assert.equal(game.elements.slotBValue.textContent, "Piercer");
   assert.equal(game.elements.activeWeaponValue.textContent, "A: Scatter");
+  assert.equal(game.elements.slotARow.classList.contains("active"), true);
+  assert.equal(game.elements.slotBRow.classList.contains("active"), false);
 });
 
 test("Burst fires exactly three deterministic shots and pending shots clean up on death and restart", () => {
@@ -3483,8 +3605,8 @@ test("Burst playtest route uses real rewards to unlock Execution Protocol then d
   assert.equal(game.elements.comboNotification.textContent, "COMBO DISCOVERED — DOUBLE TAP");
   game.openBuildDetail();
   const detailText = game.elements.buildDetailContent.textContent;
-  assert.match(detailText, /Burst — Tight Cadence II/);
-  assert.match(detailText, /Burst — Execution Protocol/);
+  assert.match(detailText, /Tight CadenceRANK II/);
+  assert.match(detailText, /Execution ProtocolRANK I/);
   assert.match(detailText, /Double Tap/);
 });
 
@@ -3666,7 +3788,8 @@ test("Launcher Build Detail and playtest route use production reward and Combo d
   const game = loadGame({}, { search: "?playtest=1" }); startGame(game);
   game.configureWeaponLoadout(["launcher", "starter"]);
   game.openBuildDetail();
-  assert.equal(game.elements.buildDetailContent.children.some(section => section.dataset.section === "combos"), false);
+  const undiscoveredCombos = game.elements.buildDetailContent.children.find(section => section.dataset.section === "combos");
+  assert.match(undiscoveredCombos.textContent, /No Combos discovered/);
   game.closeBuildDetail();
   const expectedChoices = ["cluster-shell", "cluster-shell", "heavy-shot", "heavy-shot",
     "siege-bloom", "vitality", "vitality"];
@@ -3680,8 +3803,8 @@ test("Launcher Build Detail and playtest route use production reward and Combo d
   assert.equal(game.elements.comboNotification.textContent, "COMBO DISCOVERED — CHAIN REACTION");
   game.openBuildDetail();
   const detailText = game.elements.buildDetailContent.textContent;
-  assert.match(detailText, /Launcher — Cluster Shell II/);
-  assert.match(detailText, /Launcher — Siege Bloom/);
+  assert.match(detailText, /Cluster ShellRANK II/);
+  assert.match(detailText, /Siege BloomRANK I/);
   assert.match(detailText, /Chain Reaction/);
 });
 
@@ -3705,8 +3828,8 @@ test("Piercer playtest route uses ranked cards, legal Rail Array, hidden discove
   assert.equal(game.elements.comboNotification.textContent, "COMBO DISCOVERED — KINETIC CASCADE");
   game.openBuildDetail();
   const detailText = game.elements.buildDetailContent.textContent;
-  assert.match(detailText, /Piercer — Deep Bore II/);
-  assert.match(detailText, /Piercer — Rail Array/);
+  assert.match(detailText, /Deep BoreRANK II/);
+  assert.match(detailText, /Rail ArrayRANK I/);
   assert.match(detailText, /Kinetic Cascade/);
 });
 
@@ -3741,6 +3864,17 @@ test("playtest-only Build demo deterministically exercises Evolution then Combo 
   assert.deepEqual(Array.from(game.buildState.discoveredCombos), ["blade-dance"]);
   assert.equal(game.elements.comboNotification.hidden, false);
   assert.equal(game.elements.comboNotification.textContent, "COMBO DISCOVERED — BLADE DANCE");
+  const discoveryTimer = game.getState().comboNotificationTimer;
+  const beforeX = game.player.x;
+  game.keys.d = true;
+  game.update(0.1);
+  assert.ok(game.player.x > beforeX);
+  assert.ok(game.getState().comboNotificationTimer < discoveryTimer);
+  game.keys.d = false;
+  game.update(2.6);
+  assert.equal(game.elements.comboNotification.hidden, true);
+  assert.equal(game.preparePlaytestBuildDemoStep(), false);
+  assert.equal(game.elements.comboNotification.hidden, true);
 });
 
 test("playtest-only Wave Coming demo uses the real non-modal transition", () => {

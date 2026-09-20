@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260920-telemetry-bridge">
+  <link rel="stylesheet" href="style.css?v=20260920-battlefield-hud">
 </head>
 <body>
   <main class="app">
@@ -71,14 +71,30 @@
 
     <section id="gameView" class="app-view game-screen" hidden>
       <header class="hud" aria-label="Combat status">
-        <div class="hud-player"><span>HP <strong id="hpValue"></strong></span>
-          <span>LV <strong id="levelValue"></strong></span><span>XP <strong id="xpValue"></strong></span></div>
-        <div class="hud-stage"><strong id="stageValue">STAGE 1</strong><span aria-hidden="true">·</span><span id="waveValue">WAVE 1 / 5</span></div>
-        <div class="hud-score"><span>SCORE <strong id="scoreValue"></strong></span>
-          <span class="audio-controls"><button id="audioMuteButton" type="button" aria-pressed="false" title="Mute audio">SFX</button>
-            <label>MASTER <input id="masterVolume" type="range" min="0" max="1" step="0.05" aria-label="Master volume"></label>
-            <label>SFX <input id="sfxVolume" type="range" min="0" max="1" step="0.05" aria-label="SFX volume"></label></span>
-          <button id="backToHubButton" type="button">Back to Hub</button></div>
+        <div class="hud-player">
+          <div class="hud-meter-row hp-meter-row">
+            <span class="hud-meter-label">HP</span>
+            <div id="hpBar" class="hud-meter" role="progressbar" aria-label="Health">
+              <i id="hpBarFill" class="hud-meter-fill hp-fill"></i>
+            </div>
+            <strong id="hpValue"></strong>
+          </div>
+          <div class="hud-meter-row xp-meter-row">
+            <span class="hud-meter-label">LV <strong id="levelValue"></strong></span>
+            <div id="xpBar" class="hud-meter" role="progressbar" aria-label="Experience">
+              <i id="xpBarFill" class="hud-meter-fill xp-fill"></i>
+            </div>
+            <span id="xpValue" class="hud-meter-value"></span>
+          </div>
+        </div>
+        <div class="hud-stage">
+          <strong id="stageValue">STAGE 1 · WAVE 1 / 5</strong>
+          <div id="encounterBar" class="hud-meter encounter-meter" role="progressbar" aria-label="Wave progress">
+            <i id="encounterBarFill" class="hud-meter-fill encounter-fill"></i>
+          </div>
+          <span id="waveValue" class="encounter-progress-value">PREPARING</span>
+        </div>
+        <div class="hud-score">SCORE <strong id="scoreValue"></strong></div>
       </header>
 
       <div class="main-game-layout">
@@ -129,50 +145,82 @@
             <div id="buildDetailOverlay" class="build-detail-overlay" role="dialog" aria-modal="true" aria-labelledby="buildDetailTitle" hidden>
               <div class="build-detail-dialog">
                 <header><h2 id="buildDetailTitle">BUILD DETAIL</h2><button id="buildDetailClose" type="button">CLOSE · B / ESC</button></header>
-                <div id="buildDetailContent" class="build-detail-content"></div>
+                <div class="build-detail-layout">
+                  <div id="buildDetailContent" class="build-detail-content"></div>
+                  <aside id="buildDetailPreview" class="build-detail-preview" aria-live="polite">
+                    <span class="build-detail-preview-kicker">ENTRY DETAIL</span>
+                    <strong>Point to or focus a Build entry</strong>
+                    <p>Full current effects, requirements, and compatibility appear here.</p>
+                  </aside>
+                </div>
               </div>
+            </div>
+            <div id="pauseOverlay" class="pause-overlay" role="dialog" aria-modal="true" aria-labelledby="pauseTitle" hidden>
+              <div class="pause-dialog">
+                <p class="menu-kicker">RUN PAUSED</p>
+                <h2 id="pauseTitle">PAUSED</h2>
+                <button id="resumeButton" class="pause-resume" type="button">RESUME</button>
+                <div class="pause-audio-controls">
+                  <div class="pause-audio-heading"><span>AUDIO</span><button id="audioMuteButton" type="button" aria-pressed="false">SFX</button></div>
+                  <label>MASTER <input id="masterVolume" type="range" min="0" max="1" step="0.05" aria-label="Master volume"></label>
+                  <label>SFX <input id="sfxVolume" type="range" min="0" max="1" step="0.05" aria-label="SFX volume"></label>
+                </div>
+                <p class="pause-shortcut">BUILD DETAIL <kbd>B</kbd></p>
+                <button id="backToHubButton" class="pause-hub" type="button">BACK TO HUB</button>
+              </div>
+            </div>
+            <div id="terminalActions" class="terminal-actions" hidden>
+              <button id="terminalBackToHubButton" type="button">BACK TO HUB</button>
             </div>
             <div id="comboNotification" class="combo-notification" role="status" hidden></div>
           </div>
         </section>
 
-        <aside class="build-panel" aria-labelledby="buildTitle">
-          <div class="build-panel-heading"><h2 id="buildTitle">BUILD</h2><button id="buildDetailButton" type="button">DETAIL · B</button></div>
-          <button id="playtestBuildDemoButton" class="playtest-build-demo" type="button" hidden>DEMO BUILD STEP</button>
-          <button id="playtestWaveComingButton" class="playtest-build-demo" type="button" hidden>DEMO WAVE COMING</button>
-          <dl class="build-stats">
-            <div class="build-weapon-row"><dt>Weapon</dt><dd id="buildWeaponName">Starter</dd></div>
-            <div class="loadout-row"><dt>Slot A</dt><dd id="slotAValue">Starter</dd></div>
-            <div class="loadout-row"><dt>Slot B</dt><dd id="slotBValue">Empty</dd></div>
-            <div class="loadout-row active-loadout"><dt>Active · Q</dt><dd id="activeWeaponValue">A: Starter</dd></div>
-            <div><dt>Player Damage</dt><dd id="buildDamage">2</dd></div>
-            <div><dt>Fire rate</dt><dd id="buildFireRate">4.0/s</dd></div>
-            <div><dt>Projectiles</dt><dd id="buildProjectileCount">1</dd></div>
-            <div><dt>Move speed</dt><dd id="buildMoveSpeed">240</dd></div>
-            <div><dt>Max HP</dt><dd id="buildMaxHp">5</dd></div>
-          </dl>
-          <h3 class="build-upgrades-title">Current Build</h3>
-          <ul id="buildUpgradeList" class="build-upgrade-list">
-            <li class="build-empty">No upgrades yet.</li>
-          </ul>
+        <aside class="build-panel loadout-panel" aria-labelledby="buildTitle">
+          <div class="build-panel-heading"><h2 id="buildTitle">LOADOUT</h2><button id="buildDetailButton" type="button">DETAIL · B</button></div>
+          <section class="loadout-section weapons-section" aria-labelledby="weaponsTitle">
+            <div class="loadout-section-heading"><h3 id="weaponsTitle">WEAPONS</h3><span>Q SWAP</span></div>
+            <div id="slotARow" class="weapon-slot active" data-slot="A"><span>A</span><strong id="slotAValue">Starter</strong></div>
+            <div id="slotBRow" class="weapon-slot empty" data-slot="B"><span>B</span><strong id="slotBValue">—</strong></div>
+            <span id="activeWeaponValue" class="sr-only">A: Starter</span>
+          </section>
+          <section class="loadout-section items-section" aria-labelledby="itemsTitle">
+            <div class="loadout-section-heading"><h3 id="itemsTitle">ITEMS</h3><span>NOT YET AVAILABLE</span></div>
+            <div class="item-slots" aria-label="Empty item slots">
+              <div class="item-slot"><span>1</span><strong>—</strong></div>
+              <div class="item-slot"><span>2</span><strong>—</strong></div>
+              <div class="item-slot"><span>3</span><strong>—</strong></div>
+            </div>
+          </section>
+          <section id="deployablesSection" class="loadout-section deployables-section" aria-labelledby="deployablesTitle" hidden>
+            <div class="loadout-section-heading"><h3 id="deployablesTitle">DEPLOYABLES</h3></div>
+            <div class="deployable-slots"><div>SUMMON <strong>—</strong></div><div>TOWER <strong>—</strong></div></div>
+          </section>
         </aside>
       </div>
+      <details id="playtestHudTools" class="playtest-hud-tools" hidden>
+        <summary>PLAYTEST TOOLS</summary>
+        <div>
+          <button id="playtestBuildDemoButton" class="playtest-build-demo" type="button" hidden>DEMO BUILD STEP</button>
+          <button id="playtestWaveComingButton" class="playtest-build-demo" type="button" hidden>DEMO WAVE COMING</button>
+        </div>
+      </details>
     </section>
   </main>
 
-  <script src="settlement.js?v=20260920-telemetry-bridge"></script>
-  <script src="battlefields.js?v=20260920-telemetry-bridge"></script>
-  <script src="encounters.js?v=20260920-telemetry-bridge"></script>
-  <script src="continuous-encounter.js?v=20260920-telemetry-bridge"></script>
-  <script src="behaviors.js?v=20260920-telemetry-bridge"></script>
-  <script src="weapons.js?v=20260920-telemetry-bridge"></script>
-  <script src="build.js?v=20260920-telemetry-bridge"></script>
-  <script src="layout.js?v=20260920-telemetry-bridge"></script>
-  <script src="audio.js?v=20260920-telemetry-bridge"></script>
-  <script src="enemy-discovery.js?v=20260920-telemetry-bridge"></script>
-  <script src="telemetry.js?v=20260920-telemetry-bridge"></script>
-  <script src="playtest-bridge.js?v=20260920-telemetry-bridge"></script>
-  <script src="telemetry-ui.js?v=20260920-telemetry-bridge"></script>
-  <script src="game.js?v=20260920-telemetry-bridge"></script>
+  <script src="settlement.js?v=20260920-battlefield-hud"></script>
+  <script src="battlefields.js?v=20260920-battlefield-hud"></script>
+  <script src="encounters.js?v=20260920-battlefield-hud"></script>
+  <script src="continuous-encounter.js?v=20260920-battlefield-hud"></script>
+  <script src="behaviors.js?v=20260920-battlefield-hud"></script>
+  <script src="weapons.js?v=20260920-battlefield-hud"></script>
+  <script src="build.js?v=20260920-battlefield-hud"></script>
+  <script src="layout.js?v=20260920-battlefield-hud"></script>
+  <script src="audio.js?v=20260920-battlefield-hud"></script>
+  <script src="enemy-discovery.js?v=20260920-battlefield-hud"></script>
+  <script src="telemetry.js?v=20260920-battlefield-hud"></script>
+  <script src="playtest-bridge.js?v=20260920-battlefield-hud"></script>
+  <script src="telemetry-ui.js?v=20260920-battlefield-hud"></script>
+  <script src="game.js?v=20260920-battlefield-hud"></script>
 </body>
 </html>
