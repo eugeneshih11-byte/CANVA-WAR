@@ -33,6 +33,9 @@ const codexBackButton = document.getElementById("codexBackButton");
 const enemyCodexGrid = document.getElementById("enemyCodexGrid");
 const preparationSlotA = document.getElementById("preparationSlotA");
 const preparationSlotB = document.getElementById("preparationSlotB");
+const preparationArmor = document.getElementById("preparationArmor");
+const preparationBoots = document.getElementById("preparationBoots");
+const preparationCore = document.getElementById("preparationCore");
 const preparationFeedback = document.getElementById("preparationFeedback");
 const backToHubButton = document.getElementById("backToHubButton");
 const hpValue = document.getElementById("hpValue");
@@ -165,11 +168,12 @@ function migrateSaveData(data) {
   }
 
   if (data && typeof data === "object" && data.version === 2 && data.unlocks &&
-      (!Array.isArray(data.unlocks.deployables) || !Array.isArray(data.unlocks.summons) || !Array.isArray(data.unlocks.combos))) {
+      (!Array.isArray(data.unlocks.equipment) || !Array.isArray(data.unlocks.deployables) || !Array.isArray(data.unlocks.summons) || !Array.isArray(data.unlocks.combos))) {
     return {
       ...data,
       unlocks: {
         ...data.unlocks,
+        equipment: Array.isArray(data.unlocks.equipment) ? data.unlocks.equipment : [],
         deployables: Array.isArray(data.unlocks.deployables) ? data.unlocks.deployables : [],
         summons: Array.isArray(data.unlocks.summons) ? data.unlocks.summons : [],
         combos: Array.isArray(data.unlocks.combos) ? data.unlocks.combos.filter(id => RunBuild.COMBOS[id]) : []
@@ -243,6 +247,10 @@ let currentUpgradeChoices = [];
 let weaponRuntime = createWeaponRuntime();
 let weaponSlots = [{ weaponId: Weapons.STARTER.id, runtime: weaponRuntime }];
 let activeWeaponSlotIndex = 0;
+let preparationEquipment = { armor: "", boots: "", core: "" };
+let equipmentRuntime = CanvaWarEquipment.createRuntime(preparationEquipment);
+let equipmentFeedback = { text: "", kind: "", remaining: 0 };
+let relaySlotPulseTimer = 0;
 const weaponEffects = [];
 const pendingLauncherEffects = [];
 let nextWeaponAttackId = 1;
@@ -324,9 +332,12 @@ function configureWeaponLoadout(ids = [Weapons.STARTER.id]) {
 }
 
 const PLAYTEST_WEAPON_PRICE = 100;
+const PLAYTEST_EQUIPMENT_PRICE = 100;
 const PLAYTEST_PURCHASABLE_WEAPON_IDS = Object.freeze(Weapons.WEAPON_LIST
   .map(weapon => weapon.id).filter(id => id !== Weapons.STARTER.id));
 let preparationLoadout = [Weapons.STARTER.id];
+
+function ownedEquipmentIds() { return CanvaWarEquipment.normalizeOwned(saveData.unlocks.equipment); }
 
 function ownedWeaponIds() {
   const owned = new Set(saveData.unlocks.weapons.filter(id => Weapons.DEFINITIONS[id]));
@@ -350,6 +361,7 @@ function formatComboRequirements(combo) {
 function activateWeaponSlot(index, { record = true } = {}) {
   if (!Number.isInteger(index) || index < 0 || index >= weaponSlots.length || index === activeWeaponSlotIndex) return false;
   const previousRuntime = weaponRuntime;
+  const previousIndex = activeWeaponSlotIndex;
   const switchedDuringCommittedBurst = previousRuntime.burstShotsRemaining > 0;
   weaponRuntime.attackHeld = false;
   activeWeaponSlotIndex = index;
@@ -359,6 +371,12 @@ function activateWeaponSlot(index, { record = true } = {}) {
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[slot.weaponId], buildState);
   playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
   if (record) {
+    const equipmentEvent = CanvaWarEquipment.onSwitch(equipmentRuntime, previousIndex, index);
+    if (equipmentEvent?.kind === "relay-armed") {
+      relaySlotPulseTimer = 0.9;
+      announceEquipment("RELAY READY", "relay");
+      recordEquipmentEvent("relayArmed");
+    }
     observeTelemetry("recordWeaponSwitch", () => ({ activeWeapon: weapon.id,
       slot: index === 0 ? "A" : "B" }));
     if (switchedDuringCommittedBurst) {
@@ -708,6 +726,11 @@ function handleStageReward(stageContext) {
 function takeDamage(amount, enemyType) {
   const hpBefore = player.hp;
   player.hp = Math.max(0, player.hp - amount);
+  const equipmentEvent = CanvaWarEquipment.onDamage(equipmentRuntime, hpBefore - player.hp);
+  if (equipmentEvent?.kind === "counter-armed") {
+    announceEquipment("COUNTER READY", "counter");
+    recordEquipmentEvent("counterArmed");
+  }
   const runtime = runPhase === RUN_PHASES.BOSS_ACTIVE ? bossRuntime : waveRuntime;
   if (runtime) runtime.damageTaken += amount;
   observeTelemetry("recordDamage", () => ({ amount: hpBefore - player.hp, incomingDamage: amount,
@@ -875,6 +898,15 @@ function renderPreparation() {
   renderOptions(preparationSlotA, false); renderOptions(preparationSlotB, true);
   if (preparationSlotA) preparationSlotA.value = preparationLoadout[0];
   if (preparationSlotB) preparationSlotB.value = preparationLoadout[1] || "";
+  preparationEquipment = CanvaWarEquipment.normalizeSelection(preparationEquipment, ownedEquipmentIds());
+  for (const [slot, select] of [["armor", preparationArmor], ["boots", preparationBoots], ["core", preparationCore]]) {
+    if (!select) continue; select.textContent = "";
+    const empty = document.createElement("option"); empty.value = ""; empty.textContent = "Empty"; select.append(empty);
+    for (const item of CanvaWarEquipment.BY_SLOT[slot]) if (ownedEquipmentIds().includes(item.id)) {
+      const option = document.createElement("option"); option.value = item.id; option.textContent = item.name; select.append(option);
+    }
+    select.value = preparationEquipment[slot];
+  }
   if (preparationFeedback) preparationFeedback.textContent = "";
 }
 
@@ -891,6 +923,7 @@ function updatePreparationSlot(slot, weaponId) {
 function deployPreparation() {
   const owned = ownedWeaponIds();
   if (!owned.includes(preparationLoadout[0]) || (preparationLoadout[1] && (!owned.includes(preparationLoadout[1]) || preparationLoadout[1] === preparationLoadout[0]))) return false;
+  preparationEquipment = CanvaWarEquipment.normalizeSelection(preparationEquipment, ownedEquipmentIds());
   configureWeaponLoadout(preparationLoadout); startGameplay(); return true;
 }
 
@@ -905,6 +938,20 @@ function renderShop() {
     else { card.append(textElement("span", "", `${PLAYTEST_WEAPON_PRICE} POINTS`), referenceButton("BUY", () => buyPlaytestWeapon(weapon.id))); }
     list.append(card);
   }
+  for (const item of Object.values(CanvaWarEquipment.EQUIPMENT)) {
+    const card = document.createElement("article"); card.className = "reference-card"; card.append(textElement("strong", "", item.name));
+    if (ownedEquipmentIds().includes(item.id)) card.append(textElement("span", "", "OWNED"));
+    else if (!isPlaytestMode) card.append(textElement("span", "", "LOCKED"));
+    else card.append(textElement("span", "", `${PLAYTEST_EQUIPMENT_PRICE} POINTS`), referenceButton("BUY", () => buyPlaytestEquipment(item.id)));
+    list.append(card);
+  }
+}
+function buyPlaytestEquipment(id) {
+  const feedback = document.getElementById("shopFeedback");
+  if (!isPlaytestMode || !CanvaWarEquipment.EQUIPMENT[id] || ownedEquipmentIds().includes(id)) return false;
+  if (saveData.progression.points < PLAYTEST_EQUIPMENT_PRICE) { if (feedback) feedback.textContent = "Not enough Points."; return false; }
+  saveData.progression.points -= PLAYTEST_EQUIPMENT_PRICE; saveData.unlocks.equipment.push(id); saveGame(); renderMetaView(APP_VIEWS.SHOP);
+  if (feedback) feedback.textContent = `${CanvaWarEquipment.EQUIPMENT[id].name} purchased.`; return true;
 }
 function buyPlaytestWeapon(weaponId) {
   const feedback = document.getElementById("shopFeedback");
@@ -1052,7 +1099,11 @@ function renderWeaponDetail(weapon) {
 }
 function renderEquipment() {
   const list = document.getElementById("equipmentList"), detail = document.getElementById("equipmentDetail"); if (!list || !detail) return;
-  list.textContent = ""; list.append(textElement("p", "", saveData.unlocks.equipment.length ? `${saveData.unlocks.equipment.length} owned entries` : "No Equipment content is implemented yet.")); detail.textContent = "Armor, Boots, and Core reference entries will appear here.";
+  list.textContent = ""; detail.textContent = "Select owned Equipment.";
+  for (const item of Object.values(CanvaWarEquipment.EQUIPMENT)) {
+    if (!ownedEquipmentIds().includes(item.id)) { list.append(referenceButton("???", () => {})); continue; }
+    list.append(referenceButton(item.name, () => { detail.textContent = ""; detail.append(textElement("h2", "", item.name), textElement("p", "reference-eyebrow", item.slot.toUpperCase()), textElement("p", "", item.identity), referenceList([`TRIGGER: ${item.trigger}`, `BEHAVIOR: ${item.behavior}`, `CONSUMES / RESETS: ${item.reset}`, `PRACTICAL USE: ${item.practicalUse}`])); }));
+  }
 }
 function renderArchive() { const button = document.getElementById("combosButton"); if (button) button.textContent = saveData.unlocks.combos.length ? "COMBOS" : "???"; }
 function renderCombos() {
@@ -1100,6 +1151,9 @@ document.getElementById("deployablesBackButton").addEventListener("click", reque
 document.getElementById("deployButton").addEventListener("click", deployPreparation);
 preparationSlotA?.addEventListener("change", event => updatePreparationSlot(0, event.target.value));
 preparationSlotB?.addEventListener("change", event => updatePreparationSlot(1, event.target.value));
+for (const [slot, select] of [["armor", preparationArmor], ["boots", preparationBoots], ["core", preparationCore]]) {
+  select?.addEventListener("change", event => { preparationEquipment[slot] = event.target.value; renderPreparation(); });
+}
 codexBackButton.addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
 backToHubButton.addEventListener("click", () => {
   closePause();
@@ -1287,6 +1341,7 @@ function fireWeaponAttack() {
   const aimAngle = Math.atan2(mouse.y - playerCenterY, mouse.x - playerCenterX);
   const weaponSnapshot = { ...weapon };
   const attackId = nextWeaponAttackId++;
+  triggerEquipmentAttackEffects(CanvaWarEquipment.onAttack(equipmentRuntime, activeWeaponSlotIndex), aimAngle, attackId);
   const scatterProfile = weaponSnapshot.id === "scatter" ? weaponSnapshot.scatterEffects : null;
   const isCrossfireAttack = Boolean(scatterProfile?.saturationVolley && scatterProfile.crossfireActive &&
     weaponRuntime.crossfireReady);
@@ -1368,6 +1423,127 @@ function fireWeaponAttack() {
   }
   weaponRuntime.timeUntilNextShot = 1 / weapon.fireRate;
   return true;
+}
+
+function equipmentStateSnapshot() { return CanvaWarEquipment.stateSnapshot(equipmentRuntime); }
+
+function recordEquipmentEvent(event, amount = 1) {
+  observeTelemetry("recordEquipmentEvent", () => ({ event, amount, state: equipmentStateSnapshot() }));
+}
+
+function announceEquipment(text, kind) {
+  equipmentFeedback = { text, kind, remaining: 1.15 };
+}
+
+function displaceEquipmentEnemy(enemy, directionX, directionY, distance) {
+  const moved = Battlefields.traceMovement(enemy, directionX * distance, directionY * distance, battlefieldRuntime);
+  enemy.x = moved.x; enemy.y = moved.y;
+  return Math.hypot(moved.movementX ?? 0, moved.movementY ?? 0);
+}
+
+function beginKineticPush(enemy, directionX, directionY, distance, delay) {
+  enemy.equipmentKineticPush = {
+    directionX, directionY, distance, delay: Math.max(0, delay), elapsed: 0,
+    duration: CanvaWarEquipment.CALIBRATION.kineticPushDuration, appliedDistance: 0,
+    finished: false
+  };
+}
+
+function pushEquipmentTargets(originX, originY, directionX, directionY, radius, distance,
+  damage, kind, staggerDuration = 0) {
+  let affected = 0, displacementTotal = 0, staggered = 0;
+  for (const enemy of enemies.slice()) {
+    if (!isCurrentEncounterEnemy(enemy)) continue;
+    const centerX = enemy.x + enemy.width / 2, centerY = enemy.y + enemy.height / 2;
+    const offsetX = centerX - originX, offsetY = centerY - originY, length = Math.hypot(offsetX, offsetY);
+    if (length > radius + Math.hypot(enemy.width, enemy.height) / 2) continue;
+    const dx = directionX ?? (length ? offsetX / length : 1), dy = directionY ?? (length ? offsetY / length : 0);
+    const displaced = displaceEquipmentEnemy(enemy, dx, dy, distance);
+    if (displaced > COLLISION_EPSILON) affected++;
+    displacementTotal += displaced;
+    if (staggerDuration > 0) {
+      enemy.equipmentStaggerRemaining = Math.max(enemy.equipmentStaggerRemaining || 0, staggerDuration);
+      staggered++;
+    }
+    if (damage > 0) damageRegularEnemy(enemy, damage, { weaponId: "equipment", hitKind: kind });
+  }
+  return { affected, displacementTotal, staggered };
+}
+
+function equipmentTargetsInCorridor(originX, originY, directionX, directionY, range, halfWidth) {
+  return enemies.filter(enemy => {
+    if (!isCurrentEncounterEnemy(enemy)) return false;
+    const offsetX = enemy.x + enemy.width / 2 - originX;
+    const offsetY = enemy.y + enemy.height / 2 - originY;
+    const forward = offsetX * directionX + offsetY * directionY;
+    const lateral = Math.abs(offsetX * directionY - offsetY * directionX);
+    const padding = Math.hypot(enemy.width, enemy.height) / 2;
+    return forward >= -padding && forward <= range + padding && lateral <= halfWidth + padding;
+  }).sort((first, second) => {
+    const firstForward = (first.x + first.width / 2 - originX) * directionX +
+      (first.y + first.height / 2 - originY) * directionY;
+    const secondForward = (second.x + second.width / 2 - originX) * directionX +
+      (second.y + second.height / 2 - originY) * directionY;
+    return firstForward - secondForward;
+  });
+}
+
+function triggerEquipmentAttackEffects(effects, aimAngle, attackId) {
+  const x = player.x + player.width / 2, y = player.y + player.height / 2;
+  for (const effect of effects) {
+    if (effect.kind === "counter") {
+      const calibration = CanvaWarEquipment.CALIBRATION;
+      const result = pushEquipmentTargets(x, y, null, null, calibration.counterRadius,
+        calibration.counterKnockback, 0, "equipment-counter", calibration.counterStaggerDuration);
+      recordEquipmentEvent("counterConsumed"); recordEquipmentEvent("counterEnemiesAffected", result.affected);
+      recordEquipmentEvent("counterDisplacementTotal", result.displacementTotal);
+      recordEquipmentEvent("counterStaggeredEnemies", result.staggered);
+      announceEquipment("COUNTER RELEASED", "counter");
+      weaponEffects.push({ kind: "equipment-counter", x, y, radius: calibration.counterRadius,
+        elapsed: 0, duration: 0.48 });
+    } else if (effect.kind === "kinetic") {
+      const calibration = CanvaWarEquipment.CALIBRATION;
+      const dx = Math.cos(aimAngle), dy = Math.sin(aimAngle);
+      const targets = equipmentTargetsInCorridor(x, y, dx, dy,
+        calibration.kineticRange, calibration.kineticHalfWidth);
+      for (const enemy of targets) {
+        const forward = Math.max(0, (enemy.x + enemy.width / 2 - x) * dx +
+          (enemy.y + enemy.height / 2 - y) * dy);
+        beginKineticPush(enemy, dx, dy, calibration.kineticKnockback,
+          Math.min(1, forward / calibration.kineticRange) * calibration.kineticWaveTravelDuration);
+      }
+      recordEquipmentEvent("kineticConsumed"); recordEquipmentEvent("kineticWaves");
+      recordEquipmentEvent("kineticEnemiesAffected", targets.length);
+      announceEquipment("KINETIC WAVE", "kinetic");
+      weaponEffects.push({ kind: "equipment-kinetic", x, y, angle: aimAngle,
+        range: calibration.kineticRange, halfWidth: calibration.kineticHalfWidth,
+        travelDuration: calibration.kineticWaveTravelDuration, elapsed: 0,
+        duration: calibration.kineticWaveTravelDuration + calibration.kineticPushDuration });
+    } else if (effect.kind === "kinetic-charge-paused") {
+      recordEquipmentEvent("kineticChargePausedByAttack");
+    } else if (effect.kind === "relay") {
+      const calibration = CanvaWarEquipment.CALIBRATION;
+      const dx = Math.cos(aimAngle), dy = Math.sin(aimAngle);
+      const targets = equipmentTargetsInCorridor(x, y, dx, dy,
+        calibration.relayRange, calibration.relayHalfWidth);
+      let hits = 0;
+      for (const target of targets) {
+        displaceEquipmentEnemy(target, dx, dy, calibration.relayKnockback);
+        const result = damageRegularEnemy(target, calibration.relayDamage,
+          { weaponId: "equipment", hitKind: "relay-pulse" });
+        if (result.hit) hits++;
+        if (result.waveCompleted || isChoosingUpgrade || isGameOver) break;
+      }
+      recordEquipmentEvent("relayConsumed"); recordEquipmentEvent("relayBolts");
+      recordEquipmentEvent("relayHits", hits);
+      recordEquipmentEvent("relayDistinctTargetsAffected", hits);
+      recordEquipmentEvent("relayMaxTargetsOnePulse", hits);
+      announceEquipment("RELAY PULSE", "relay"); relaySlotPulseTimer = 0;
+      weaponEffects.push({ kind: "equipment-relay", x, y,
+        endX: x + dx * calibration.relayRange, endY: y + dy * calibration.relayRange,
+        halfWidth: calibration.relayHalfWidth, angle: aimAngle, attackId, elapsed: 0, duration: 0.36 });
+    }
+  }
 }
 
 function beginAttack(event) {
@@ -1537,6 +1713,9 @@ document.addEventListener("keyup", (event) => {
 function resetGame() {
   clearPendingLauncherEffects();
   configureWeaponLoadout(preparationLoadout);
+  equipmentRuntime = CanvaWarEquipment.createRuntime(preparationEquipment);
+  equipmentFeedback = { text: "", kind: "", remaining: 0 };
+  relaySlotPulseTimer = 0;
   battlefieldRuntime = null;
   initializeBattlefield(activeStages[0], true);
   player.speed = playerStats.speed;
@@ -1616,7 +1795,7 @@ function movePlayerAxis(amount, axis) {
     const actualX = player.x - beforeX;
     const actualY = player.y - beforeY;
     const enemy = getPlayerCollision();
-    if (enemy && !pushEnemy(enemy, actualX, actualY)) {
+    if (enemy && equipmentRuntime.phase.active <= 0 && !pushEnemy(enemy, actualX, actualY)) {
       player.x = beforeX;
       player.y = beforeY;
       break;
@@ -1802,6 +1981,23 @@ function update(deltaTime) {
   }
   playerVelocity.x = deltaTime > 0 ? (player.x - playerStartX) / deltaTime : 0;
   playerVelocity.y = deltaTime > 0 ? (player.y - playerStartY) / deltaTime : 0;
+  const equipmentEvents = CanvaWarEquipment.update(equipmentRuntime, deltaTime,
+    Math.hypot(player.x - playerStartX, player.y - playerStartY));
+  for (const event of equipmentEvents) {
+    if (event.kind === "phase-armed") {
+      announceEquipment("PHASE READY", "phase"); recordEquipmentEvent("phaseArmed");
+    } else if (event.kind === "kinetic-charge-full") {
+      announceEquipment("KINETIC READY", "kinetic"); recordEquipmentEvent("kineticChargeFull");
+    } else if (event.kind === "kinetic-charge-eligible") {
+      recordEquipmentEvent("kineticChargeEligible");
+    } else if (event.kind === "kinetic-charge-eligible-time") {
+      recordEquipmentEvent("kineticChargeEligibleTime", event.amount);
+    }
+  }
+  equipmentFeedback.remaining = Math.max(0, equipmentFeedback.remaining - deltaTime);
+  const relayPulseWasActive = relaySlotPulseTimer > 0;
+  relaySlotPulseTimer = Math.max(0, relaySlotPulseTimer - deltaTime);
+  if (relayPulseWasActive && relaySlotPulseTimer === 0) renderBuildPanel();
   updateCameraRuntime();
 
   if (runPhase === RUN_PHASES.INTERMISSION) {
@@ -2192,6 +2388,8 @@ function isCurrentEncounterEnemy(enemy) {
 
 function canEnemyAct(enemy) {
   if (!isCurrentEncounterEnemy(enemy)) return false;
+  if ((enemy.equipmentStaggerRemaining || 0) > 0) return false;
+  if (enemy.equipmentKineticPush && enemy.equipmentKineticPush.delay <= 0) return false;
   if (!enemy.lifecycle || enemy.lifecycle === ContinuousEncounter.LIFECYCLES.ACTIVE) return true;
   return [EnemyBehaviors.STATES.TELEGRAPH, EnemyBehaviors.STATES.CHARGE,
     EnemyBehaviors.STATES.STRIKE, EnemyBehaviors.STATES.CONNECTED].includes(enemy.behaviorRuntime?.behaviorState);
@@ -2675,6 +2873,17 @@ function handlePlayerEnemyCollisions() {
   for (const enemy of overlapping) {
     const enemyIndex = enemies.indexOf(enemy);
     if (enemyIndex < 0) continue;
+    if (CanvaWarEquipment.onRegularContact(equipmentRuntime)) {
+      announceEquipment("PHASE THROUGH", "phase");
+      recordEquipmentEvent("phaseConsumed"); recordEquipmentEvent("phaseCrosses");
+      recordEquipmentEvent("phaseCooldownStarts");
+      weaponEffects.push({ kind: "equipment-phase", x: player.x + player.width / 2,
+        y: player.y + player.height / 2, enemyX: enemy.x + enemy.width / 2,
+        enemyY: enemy.y + enemy.height / 2, elapsed: 0, duration: 0.4 });
+      continue;
+    }
+    if (equipmentRuntime.phase.active > 0) continue;
+    if ((enemy.equipmentStaggerRemaining || 0) > 0) continue;
     const policy = Encounters.ENEMIES[enemy.type].behavior.attackPolicy;
     const runtime = enemy.behaviorRuntime;
     if (policy === "contact") {
@@ -2702,6 +2911,7 @@ function handlePlayerEnemyCollisions() {
 
   rebuildEnemySpatialHash();
   for (const enemy of overlapping) {
+    if (equipmentRuntime.phase.active > 0) continue;
     const result = enemies.includes(enemy) && isOverlapping(player, enemy)
       ? resolvePlayerEnemyOverlap(enemy) : { corrections: 0 };
     observeTelemetry("recordPlayerEnemyOverlap", () => ({ enemyType: enemy.type,
@@ -3091,8 +3301,58 @@ function moveEnemyProjectile(projectile, movementX, movementY) {
   return { blocked: movement.reachedBoundary || Boolean(movement.collision?.blocksProjectiles) };
 }
 
+function updateKineticPushMotion(deltaTime) {
+  const completed = [];
+  const frameTime = Math.max(0, deltaTime);
+  for (const enemy of enemies) {
+    const push = enemy.equipmentKineticPush;
+    if (!push) continue;
+    if (!isCurrentEncounterEnemy(enemy)) {
+      delete enemy.equipmentKineticPush;
+      continue;
+    }
+
+    let motionTime = frameTime;
+    if (push.delay > 0) {
+      const waitingTime = Math.min(push.delay, motionTime);
+      push.delay -= waitingTime;
+      motionTime -= waitingTime;
+    }
+    if (push.delay > 0 || motionTime <= 0) continue;
+
+    const before = Math.min(1, push.elapsed / push.duration);
+    push.elapsed = Math.min(push.duration, push.elapsed + motionTime);
+    const after = Math.min(1, push.elapsed / push.duration);
+    const easeOut = progress => 1 - (1 - progress) ** 2;
+    const requestedDistance = push.distance * (easeOut(after) - easeOut(before));
+    const movement = Battlefields.traceMovement(enemy,
+      push.directionX * requestedDistance, push.directionY * requestedDistance, battlefieldRuntime);
+    enemy.x = movement.x;
+    enemy.y = movement.y;
+    const appliedDistance = Math.hypot(movement.movementX ?? 0, movement.movementY ?? 0);
+    push.appliedDistance += appliedDistance;
+    const blocked = movement.reachedBoundary || Boolean(movement.collision) ||
+      appliedDistance + COLLISION_EPSILON < requestedDistance;
+    if (!blocked && push.elapsed + COLLISION_EPSILON < push.duration) continue;
+
+    push.finished = true;
+    if (enemy.navigationRuntime) {
+      enemy.navigationRuntime.forceRepath = true;
+      enemy.navigationRuntime.waypoints = [];
+      enemy.navigationRuntime.waypointIndex = 0;
+    }
+    completed.push(enemy);
+  }
+  return completed;
+}
+
 function updateEnemies(deltaTime) {
   const bounds = battlefieldRuntime.definition.bounds;
+  for (const enemy of enemies) {
+    enemy.equipmentStaggerRemaining = Math.max(0,
+      (enemy.equipmentStaggerRemaining || 0) - Math.max(0, deltaTime));
+  }
+  const completedKineticPushes = updateKineticPushMotion(deltaTime);
   EnemyBehaviors.updateEnemies({ enemies, definitions: Encounters.ENEMIES, hazards,
     player, playerVelocity, deltaTime, arena: bounds,
     isActive: canEnemyAct, moveChase: moveEnemyTowardPlayer,
@@ -3107,6 +3367,9 @@ function updateEnemies(deltaTime) {
   const separation = resolveEnemyEnemyOverlaps();
   if (separation.overlapEvents > 0) {
     observeTelemetry("recordEnemyEnemyOverlap", () => separation);
+  }
+  for (const enemy of completedKineticPushes) {
+    if (enemy.equipmentKineticPush?.finished) delete enemy.equipmentKineticPush;
   }
 }
 
@@ -3263,6 +3526,49 @@ function drawPlayer() {
   drawHealthBar(player);
 }
 
+function drawEquipmentFeedback() {
+  if (!equipmentRuntime) return;
+  const centerX = player.x + player.width / 2, centerY = player.y + player.height / 2;
+  ctx.save();
+  if (equipmentRuntime.counter.ready) {
+    ctx.strokeStyle = "rgba(251,191,36,.95)"; ctx.lineWidth = 4; ctx.setLineDash([7, 5]);
+    ctx.beginPath(); ctx.arc(centerX, centerY, 33, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (equipmentRuntime.equipped.boots === "phase-boots" &&
+      (equipmentRuntime.phase.ready || equipmentRuntime.phase.active > 0)) {
+    ctx.strokeStyle = equipmentRuntime.phase.active > 0 ? "rgba(224,231,255,1)" : "rgba(129,140,248,.95)";
+    ctx.lineWidth = 4; ctx.strokeRect(player.x - 5, player.y - 5, player.width + 10, player.height + 10);
+    const speed = Math.hypot(playerVelocity.x, playerVelocity.y) || 1;
+    const trailX = -playerVelocity.x / speed, trailY = -playerVelocity.y / speed;
+    for (let index = 1; index <= 3; index++) {
+      ctx.globalAlpha = 0.32 / index; ctx.fillStyle = "#a5b4fc";
+      ctx.fillRect(player.x + trailX * index * 13, player.y + trailY * index * 13, player.width, player.height);
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (equipmentRuntime.equipped.boots === "kinetic-boots") {
+    const ratio = Math.min(1, equipmentRuntime.kinetic.charge / CanvaWarEquipment.CALIBRATION.kineticChargeDistance);
+    ctx.lineWidth = equipmentRuntime.kinetic.ready ? 6 : 4;
+    ctx.strokeStyle = equipmentRuntime.kinetic.ready ? "rgba(34,211,238,1)" :
+      equipmentRuntime.kinetic.noFireRemaining > 0 ? "rgba(148,163,184,.78)" : "rgba(34,211,238,.72)";
+    ctx.beginPath(); ctx.arc(centerX, centerY, 31, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio); ctx.stroke();
+  }
+  if (equipmentRuntime.relay.readyForSlot !== null) {
+    ctx.strokeStyle = "rgba(196,181,253,1)"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(centerX, centerY - 32); ctx.lineTo(centerX + 32, centerY);
+    ctx.lineTo(centerX, centerY + 32); ctx.lineTo(centerX - 32, centerY); ctx.closePath(); ctx.stroke();
+  }
+  if (equipmentFeedback.remaining > 0) {
+    ctx.globalAlpha = Math.min(1, equipmentFeedback.remaining * 2);
+    ctx.fillStyle = equipmentFeedback.kind === "counter" ? "#fde68a" :
+      equipmentFeedback.kind === "phase" ? "#c7d2fe" :
+      equipmentFeedback.kind === "kinetic" ? "#67e8f9" : "#ddd6fe";
+    ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(equipmentFeedback.text, centerX, player.y - 20);
+  }
+  ctx.restore();
+}
+
 function drawHealthBar(entity) {
   const healthRatio = entity.hp / entity.maxHp;
   const barHeight = 5;
@@ -3357,6 +3663,11 @@ function drawEnemies() {
   for (const enemy of enemies) {
     if (!isWorldVisible(enemy, 12)) continue;
     drawEnemyVisual(ctx, enemy.type, enemy.x, enemy.y, enemy.visualWidth, enemy.visualHeight);
+    if ((enemy.equipmentStaggerRemaining || 0) > 0) {
+      ctx.save(); ctx.strokeStyle = "rgba(253,230,138,.9)"; ctx.lineWidth = 3; ctx.setLineDash([5, 4]);
+      ctx.strokeRect(enemy.x - 4, enemy.y - 4, enemy.visualWidth + 8, enemy.visualHeight + 8);
+      ctx.restore();
+    }
     drawHealthBar(enemy);
   }
 }
@@ -3435,6 +3746,34 @@ function drawWeaponEffects() {
       ctx.strokeStyle = `rgba(103,232,249,${0.95 * alpha})`;
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(effect.x, effect.y, 20 + 10 * (1 - alpha), 0, Math.PI * 2); ctx.stroke();
+    } else if (effect.kind === "equipment-counter") {
+      const progress = 1 - alpha;
+      ctx.strokeStyle = `rgba(251,191,36,${0.95 * alpha})`; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * progress, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 2; ctx.setLineDash([10, 7]);
+      ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * Math.min(1, progress + 0.2), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    } else if (effect.kind === "equipment-kinetic") {
+      const progress = Math.min(1, effect.elapsed /
+        Math.max(COLLISION_EPSILON, effect.travelDuration || effect.duration));
+      const halfWidth = Math.atan2(effect.halfWidth || 95, effect.range);
+      ctx.fillStyle = `rgba(34,211,238,${0.28 * alpha})`; ctx.strokeStyle = `rgba(103,232,249,${alpha})`; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(effect.x, effect.y);
+      ctx.arc(effect.x, effect.y, effect.range * progress, effect.angle - halfWidth, effect.angle + halfWidth);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    } else if (effect.kind === "equipment-relay") {
+      const dx = Math.cos(effect.angle), dy = Math.sin(effect.angle), width = (effect.halfWidth || 30) * alpha;
+      const px = -dy * width, py = dx * width;
+      ctx.fillStyle = `rgba(124,58,237,${0.24 * alpha})`;
+      ctx.strokeStyle = `rgba(221,214,254,${alpha})`; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(effect.x + px, effect.y + py); ctx.lineTo(effect.endX + px, effect.endY + py);
+      ctx.lineTo(effect.endX - px, effect.endY - py); ctx.lineTo(effect.x - px, effect.y - py); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = `rgba(167,139,250,${alpha})`; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(effect.x, effect.y); ctx.lineTo(effect.endX, effect.endY); ctx.stroke();
+    } else if (effect.kind === "equipment-phase") {
+      ctx.strokeStyle = `rgba(165,180,252,${alpha})`; ctx.lineWidth = 8; ctx.setLineDash([8, 6]);
+      ctx.beginPath(); ctx.moveTo(effect.x, effect.y); ctx.lineTo(effect.enemyX, effect.enemyY); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = `rgba(224,231,255,${0.35 * alpha})`;
+      ctx.fillRect(effect.x - player.width / 2, effect.y - player.height / 2, player.width, player.height);
     }
     ctx.restore();
   }
@@ -3596,12 +3935,20 @@ function renderBuildDetail() {
       compatibility: combo.requirements.map(requirement => requirement.weaponId && Weapons.DEFINITIONS[requirement.weaponId]?.name)
         .filter(Boolean).join(", ") || "Current Build" };
   });
+  const equipmentEntries = CanvaWarEquipment.SLOTS.map(slot => {
+    const id = equipmentRuntime?.equipped?.[slot], item = CanvaWarEquipment.EQUIPMENT[id];
+    const state = item ? CanvaWarEquipment.statusLabel(equipmentRuntime, id) : "EMPTY";
+    return item ? { name: item.name, label: `${slot.toUpperCase()} · ${state}`, type: "EQUIPMENT", rank: state,
+      description: item.identity, effect: item.behavior, requirements: item.trigger, compatibility: item.reset }
+      : { name: "Empty", label: slot.toUpperCase(), type: "EQUIPMENT", rank: "Empty", description: "No Equipment equipped in this slot.", effect: "—", requirements: "—", compatibility: "—" };
+  });
   addBuildDetailSection("Player", playerEntries);
   addBuildDetailSection("Weapons", weaponEntries);
   addBuildDetailSection("Shared Upgrades", sharedEntries);
   addBuildDetailSection("Weapon Mods", modEntries);
   addBuildDetailSection("Evolutions", evolutionEntries);
   addBuildDetailSection("Passives", passiveEntries);
+  addBuildDetailSection("Equipment", equipmentEntries);
   addBuildDetailSection("Combos", comboEntries);
   renderBuildDetailPreview(playerEntries[0]);
 }
@@ -3758,6 +4105,8 @@ function renderBuildPanel() {
   slotBRow?.classList?.toggle?.("active", activeWeaponSlotIndex === 1);
   slotARow?.classList?.toggle?.("empty", !weaponSlots[0]);
   slotBRow?.classList?.toggle?.("empty", !weaponSlots[1]);
+  slotARow?.classList?.toggle?.("relay-ready", relaySlotPulseTimer > 0 && equipmentRuntime.relay.readyForSlot === 0);
+  slotBRow?.classList?.toggle?.("relay-ready", relaySlotPulseTimer > 0 && equipmentRuntime.relay.readyForSlot === 1);
   const deployableSlots = globalThis.CanvaWarDeployables?.getHudSlots?.();
   const hasDeployableCapability = Array.isArray(deployableSlots) && deployableSlots.length > 0;
   if (deployablesSection) deployablesSection.hidden = !hasDeployableCapability;
@@ -3892,6 +4241,7 @@ function telemetryPlayer() {
     weapon: { ...weapon },
     loadout: { slotA: weaponSlots[0]?.weaponId || null, slotB: weaponSlots[1]?.weaponId || null,
       activeWeapon: weapon.id, activeSlot: activeWeaponSlotIndex === 0 ? "A" : "B" },
+    equipment: { equipped: { ...equipmentRuntime.equipped }, state: equipmentStateSnapshot() },
     build: RunBuild.createBuildState(buildState),
     rewardRng: { seed: rewardRngSeed, state: upgradeRng?.getState?.() ?? null } };
 }
@@ -3917,6 +4267,7 @@ function initializePlaytestTelemetry() {
         playerBaseStats: RunBuild.PLAYER_BASE_STATS,
         starterWeapon: Weapons.STARTER,
         weapons: Weapons.DEFINITIONS,
+        equipment: { definitions: CanvaWarEquipment.EQUIPMENT, calibration: CanvaWarEquipment.CALIBRATION },
         continuousEncounter: { structure: ContinuousEncounter.STRUCTURE,
           calibration: ContinuousEncounter.CALIBRATION },
         buildContent: {
@@ -4003,6 +4354,7 @@ function gameLoop(timestamp) {
     drawBattlefield();
     drawBehaviorArena();
     drawPlayer();
+    drawEquipmentFeedback();
     drawWeaponEffects();
     drawEnemies();
     drawBoss();

@@ -10,6 +10,7 @@ const settlementSource = fs.readFileSync(path.join(__dirname, "..", "settlement.
 const battlefieldsSource = fs.readFileSync(path.join(__dirname, "..", "battlefields.js"), "utf8");
 const weaponsSource = fs.readFileSync(path.join(__dirname, "..", "weapons.js"), "utf8");
 const buildSource = fs.readFileSync(path.join(__dirname, "..", "build.js"), "utf8");
+const equipmentSource = fs.readFileSync(path.join(__dirname, "..", "equipment.js"), "utf8");
 const discoverySource = fs.readFileSync(path.join(__dirname, "..", "enemy-discovery.js"), "utf8");
 const layoutPath = path.join(__dirname, "..", "layout.js");
 const layoutSource = fs.existsSync(layoutPath) ? fs.readFileSync(layoutPath, "utf8") : "";
@@ -29,6 +30,8 @@ globalThis.__gameTest = {
   get weaponSlots() { return weaponSlots; },
   get activeWeaponSlotIndex() { return activeWeaponSlotIndex; },
   get weaponEffects() { return weaponEffects; },
+  get equipmentRuntime() { return equipmentRuntime; },
+  get equipmentFeedback() { return equipmentFeedback; },
   get pendingLauncherEffects() { return pendingLauncherEffects; },
   keys,
   listeners: globalThis.__listeners,
@@ -52,6 +55,8 @@ globalThis.__gameTest = {
   handleBulletEnemyCollisions,
   handleBulletBossCollisions,
   handleBossPlayerCollision,
+  movePlayerAxis,
+  takeDamage,
   updateBossDamageCooldown,
   fireWeaponAttack,
   configureWeaponLoadout, activateWeaponSlot, switchActiveWeapon, replaceWeaponSlot,
@@ -67,6 +72,11 @@ globalThis.__gameTest = {
   closeBuildDetail,
   preparePlaytestBuildDemoStep,
   clearInput,
+  setEquipment(selection) { equipmentRuntime = CanvaWarEquipment.createRuntime(selection); },
+  prepareEquipment(selection) {
+    saveData.unlocks.equipment = Object.values(selection).filter(Boolean);
+    preparationEquipment = { armor: "", boots: "", core: "", ...selection };
+  },
   spawnEnemy,
   updateEnemies,
   handlePlayerEnemyCollisions,
@@ -473,6 +483,7 @@ function loadGame(initialStorage = {}, options = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "behaviors.js"), "utf8"), context);
   vm.runInContext(weaponsSource, context, { filename: "weapons.js" });
   vm.runInContext(buildSource, context, { filename: "build.js" });
+  vm.runInContext(equipmentSource, context, { filename: "equipment.js" });
   if (layoutSource) vm.runInContext(layoutSource, context, { filename: "layout.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "audio.js"), "utf8"), context);
   vm.runInContext(discoverySource, context, { filename: "enemy-discovery.js" });
@@ -874,7 +885,9 @@ function testMetaViewsAndInputIsolation() {
 
   game.listeners["equipmentButton:click"]();
   assert.equal(game.getCurrentView(), "equipment");
-  assert.match(game.elements.equipmentList.textContent, /No Equipment content/);
+  assert.deepEqual(game.elements.equipmentList.children.map(entry => entry.textContent),
+    ["???", "???", "???", "???"]);
+  assert.equal(game.elements.equipmentDetail.textContent, "Select owned Equipment.");
   game.listeners["equipmentBackButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
   assert.equal(game.getState().isGameStarted, false);
@@ -934,7 +947,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260921-armory-reference"/);
+  assert.match(indexSource, /href="style\.css\?v=20260921-equipment-v1-1"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
@@ -959,10 +972,10 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260921-armory-reference";
+  const scriptVersion = "20260921-equipment-v1-1";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
-  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js",
+  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
     "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js", "game.js"]
     .map(source => `${source}?v=${scriptVersion}`));
 }
@@ -1997,6 +2010,38 @@ test("Loadout rail stays compact while Build Detail owns resolved combat informa
   assert.match(game.elements.buildDetailContent.textContent, /Vitality/);
   assert.match(game.elements.buildDetailContent.textContent, /Swift Feet/);
   assert.match(game.elements.buildDetailPreview.textContent, /3 Player Damage.*259 Move Speed.*6 Max HP/);
+});
+
+test("Equipment feedback is player-local, bounded, and Build Detail shows concise runtime state", () => {
+  const game = loadGame(); startGame(game);
+  game.setEquipment({ armor: "counter-plate" });
+  game.takeDamage(1, "normal");
+  assert.deepEqual({ text: game.equipmentFeedback.text, kind: game.equipmentFeedback.kind },
+    { text: "COUNTER READY", kind: "counter" });
+  assert.equal(game.equipmentRuntime.counter.ready, true);
+
+  game.setEquipment({ boots: "kinetic-boots" });
+  game.equipmentRuntime.kinetic.charge = 419;
+  game.keys.d = true; game.update(0.05); game.keys.d = false;
+  assert.equal(game.equipmentFeedback.text, "KINETIC READY");
+  assert.equal(game.equipmentRuntime.kinetic.ready, true);
+  game.renderBuildDetail();
+  assert.match(game.elements.buildDetailContent.textContent, /EQUIPMENT.*Kinetic Boots.*BOOTS · READY/s);
+
+  const railMarkup = indexSource.match(/<aside class="build-panel loadout-panel"[\s\S]*?<\/aside>/)?.[0] || "";
+  assert.doesNotMatch(railMarkup, />EQUIPMENT</);
+  assert.match(gameSource, /function drawEquipmentFeedback\(\)/);
+  assert.match(gameSource, /COUNTER READY|PHASE READY|KINETIC READY|RELAY READY/);
+
+  game.setEquipment({ boots: "phase-boots" });
+  game.equipmentRuntime.phase.ready = true;
+  const obstacle = game.getBattlefieldRuntime().definition.obstacles[0];
+  game.player.x = obstacle.x - game.player.width - 1;
+  game.player.y = obstacle.y + Math.max(0, (obstacle.height - game.player.height) / 2);
+  game.movePlayerAxis(12, "x");
+  assert.equal(game.equipmentRuntime.phase.ready, true);
+  assert.equal(game.equipmentRuntime.phase.active, 0);
+  assert.equal(game.player.x + game.player.width <= obstacle.x, true);
 });
 
 test("restart clears the Run Build and restores its panel", () => {

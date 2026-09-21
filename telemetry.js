@@ -68,6 +68,7 @@
       observeHp(endPlayer.playerHp, endPlayer.playerMaxHp);
       encounter.data.playerEnd = endPlayer;
       encounter.data.playerLevelEnd = endPlayer.playerLevel;
+      encounter.data.equipment.finalState = copy(endPlayer.equipment?.state || encounter.data.equipment.finalState);
       encounter.data.outcome = outcome || "run-ended-other";
       run.finalPlayerLevel = endPlayer.playerLevel;
       run.encounters.push(encounterSnapshot());
@@ -97,6 +98,7 @@
         completed: false, stageReached: null, waveReached: 0, bossReached: false, victory: false,
         battlefieldId, battlefieldSeed, worldWidth, worldHeight, obstacleCount,
         playerStart, startingLoadout: playerStart.loadout || null,
+        startingEquipment: playerStart.equipment?.equipped || null,
         rewardRng: playerStart.rewardRng || null,
         finalBuildSummary: playerStart.build || null,
         finalPlayerHp: playerStart.playerHp, finalPlayerLevel: playerStart.playerLevel,
@@ -183,6 +185,15 @@
         weaponSlotB: playerStart.loadout?.slotB || null,
         activeWeapon: playerStart.loadout?.activeWeapon || playerStart.weapon?.id || null,
         weaponSwitchCount: 0, weaponMetrics: {},
+        equipment: { equipped: playerStart.equipment?.equipped || {},
+          counterArmed: 0, counterConsumed: 0, counterEnemiesAffected: 0,
+          counterDisplacementTotal: 0, counterStaggeredEnemies: 0,
+          phaseArmed: 0, phaseConsumed: 0, phaseCrosses: 0, phaseCooldownStarts: 0,
+          kineticChargeEligible: 0, kineticChargeEligibleTime: 0, kineticChargePausedByAttack: 0,
+          kineticChargeFull: 0, kineticConsumed: 0, kineticWaves: 0, kineticEnemiesAffected: 0,
+          relayArmed: 0, relayConsumed: 0, relayBolts: 0, relayHits: 0,
+          relayDistinctTargetsAffected: 0, relayMaxTargetsOnePulse: 0,
+          finalState: playerStart.equipment?.state || null },
         launcherEffects: { primaryAttacks: 0, primaryExplosions: 0, primaryExplosionTargets: 0,
           clusterExplosions: 0, clusterExplosionTargets: 0,
           siegeBloomBlasts: 0, siegeBloomTargets: 0,
@@ -310,6 +321,21 @@
     function recordAttack() {
       if (encounter) encounter.data.attackEvents++;
     }
+    const EQUIPMENT_COUNTERS = new Set(["counterArmed", "counterConsumed", "counterEnemiesAffected",
+      "counterDisplacementTotal", "counterStaggeredEnemies",
+      "phaseArmed", "phaseConsumed", "phaseCrosses", "phaseCooldownStarts",
+      "kineticChargeEligible", "kineticChargeEligibleTime", "kineticChargePausedByAttack",
+      "kineticChargeFull", "kineticConsumed", "kineticWaves", "kineticEnemiesAffected",
+      "relayArmed", "relayConsumed", "relayBolts", "relayHits", "relayDistinctTargetsAffected"]);
+    const EQUIPMENT_MAXIMUMS = new Set(["relayMaxTargetsOnePulse"]);
+    function recordEquipmentEvent({ event, amount = 1, state } = {}) {
+      if (!encounter) return;
+      if (EQUIPMENT_COUNTERS.has(event)) encounter.data.equipment[event] += nonNegative(amount);
+      if (EQUIPMENT_MAXIMUMS.has(event)) {
+        encounter.data.equipment[event] = Math.max(encounter.data.equipment[event], nonNegative(amount));
+      }
+      if (state) encounter.data.equipment.finalState = copy(state);
+    }
     function uniqueBehaviorEvent(setName, id, callback) {
       if (!encounter) return;
       const events = encounter.behaviorEvents[setName];
@@ -352,6 +378,10 @@
       }),
       recordAttack: safe("record attack", recordAttack),
       recordAttackEvent: safe("record attack event", recordAttack),
+      recordEquipmentEvent: safe("record Equipment event", recordEquipmentEvent),
+      recordEquipmentState: safe("record Equipment state", ({ state } = {}) => {
+        if (encounter && state) encounter.data.equipment.finalState = copy(state);
+      }),
       recordShot: safe("record shot", () => { if (encounter) encounter.data.shotsFired++; }),
       recordBulletHit: safe("record bullet hit", ({ enemyType, damage }) => {
         if (!encounter || nonNegative(damage) === 0) return;

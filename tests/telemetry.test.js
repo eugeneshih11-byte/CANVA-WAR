@@ -44,6 +44,46 @@ test("Playtest Mode requires the explicit playtest=1 query value", () => {
   assert.equal(T.isEnabled("?playtest=1"), true);
   assert.equal(T.isEnabled("?debug=yes&playtest=1"), true);
 });
+test("Equipment telemetry is additive, encounter-scoped, and exported with final state", () => {
+  const telemetry = create();
+  const equipmentPlayer = { ...player, equipment: { equipped: {
+    armor: "counter-plate", boots: "kinetic-boots", core: "relay-core" },
+    state: { counterReady: false, kineticChargePercent: 0, relayReady: false } } };
+  telemetry.startRun({ player: equipmentPlayer });
+  telemetry.startEncounter({ type: "wave", definition: wave, player: equipmentPlayer });
+  for (const event of ["counterArmed", "counterConsumed", "phaseArmed", "phaseConsumed",
+    "phaseCrosses", "phaseCooldownStarts", "kineticChargeEligible", "kineticChargePausedByAttack",
+    "kineticChargeFull", "kineticConsumed",
+    "kineticWaves", "relayArmed", "relayConsumed", "relayBolts", "relayHits"]) {
+    telemetry.recordEquipmentEvent({ event });
+  }
+  telemetry.recordEquipmentEvent({ event: "counterEnemiesAffected", amount: 3 });
+  telemetry.recordEquipmentEvent({ event: "counterDisplacementTotal", amount: 241.5 });
+  telemetry.recordEquipmentEvent({ event: "counterStaggeredEnemies", amount: 4 });
+  telemetry.recordEquipmentEvent({ event: "kineticChargeEligibleTime", amount: 2.25 });
+  telemetry.recordEquipmentEvent({ event: "kineticEnemiesAffected", amount: 2 });
+  telemetry.recordEquipmentEvent({ event: "relayDistinctTargetsAffected", amount: 3 });
+  telemetry.recordEquipmentEvent({ event: "relayMaxTargetsOnePulse", amount: 3 });
+  telemetry.recordEquipmentEvent({ event: "relayMaxTargetsOnePulse", amount: 2 });
+  telemetry.recordEquipmentState({ state: { counterReady: false, kineticChargePercent: 44, relayReady: false } });
+  const run = telemetry.getCurrentRun(), metrics = currentEncounter(telemetry).equipment;
+  assert.deepEqual(run.startingEquipment, equipmentPlayer.equipment.equipped);
+  assert.deepEqual(metrics.equipped, equipmentPlayer.equipment.equipped);
+  assert.equal(metrics.counterArmed, 1); assert.equal(metrics.counterConsumed, 1);
+  assert.equal(metrics.counterEnemiesAffected, 3); assert.equal(metrics.counterDisplacementTotal, 241.5);
+  assert.equal(metrics.counterStaggeredEnemies, 4); assert.equal(metrics.phaseArmed, 1);
+  assert.equal(metrics.phaseConsumed, 1); assert.equal(metrics.phaseCrosses, 1);
+  assert.equal(metrics.phaseCooldownStarts, 1); assert.equal(metrics.kineticChargeEligible, 1);
+  assert.equal(metrics.kineticChargeEligibleTime, 2.25); assert.equal(metrics.kineticChargePausedByAttack, 1);
+  assert.equal(metrics.kineticChargeFull, 1);
+  assert.equal(metrics.kineticConsumed, 1); assert.equal(metrics.kineticWaves, 1);
+  assert.equal(metrics.kineticEnemiesAffected, 2); assert.equal(metrics.relayArmed, 1);
+  assert.equal(metrics.relayConsumed, 1); assert.equal(metrics.relayBolts, 1); assert.equal(metrics.relayHits, 1);
+  assert.equal(metrics.relayDistinctTargetsAffected, 3); assert.equal(metrics.relayMaxTargetsOnePulse, 3);
+  assert.equal(metrics.finalState.kineticChargePercent, 44);
+  telemetry.finishRun({ endReason: "death", player: equipmentPlayer });
+  assert.ok(telemetry.getSessionReport().runs[0].encounters[0].equipment);
+});
 test("behavior telemetry records interpretable metrics once per action or hazard", () => {
   const telemetry = start();
   telemetry.recordInterceptorAttempt({ enemyId: 1, actionId: "1:1" });

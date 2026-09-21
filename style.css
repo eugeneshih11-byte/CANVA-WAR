@@ -185,6 +185,8 @@ button:focus-visible {
 .codex-card-unknown .codex-detail { color: #64748b; }
 
 .active-loadout { border-color: #818cf8 !important; }
+.weapon-slot.relay-ready { border-color: #c4b5fd; box-shadow: 0 0 0 2px rgba(167,139,250,.35), 0 0 18px rgba(167,139,250,.65); animation: relay-ready-pulse .45s ease-in-out 2; }
+@keyframes relay-ready-pulse { 50% { background: rgba(124,58,237,.38); transform: translateX(2px); } }
 
 .meta-panel {
   width: min(560px, calc(100vw - 48px));

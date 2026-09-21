@@ -90,7 +90,7 @@ function loadGame(search = "", options = {}) {
   context.globalThis = context;
   context.window = context;
   vm.createContext(context);
-  for (const file of ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js"]) {
+  for (const file of ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js", "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js"]) {
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
   }
   options.beforeGame?.(context);
@@ -99,7 +99,7 @@ function loadGame(search = "", options = {}) {
       player, enemies, bullets, hazards, keys,
       resetGame, update, startWave, startBossEncounter, completeBossEncounter,
       handleLogicalWaveComplete, updateContinuousEncounter,
-      spawnEnemy, updateEnemies, handleDenierHazardDamage,
+      spawnEnemy, updateEnemies, handleDenierHazardDamage, canEnemyAct,
       beginEnemyIntroductions, showNextEnemyIntroduction, dismissEnemyIntroduction, updateArenaPresentation,
       enterIntermission, openAbandon, closeAbandon, abandonRun,
       handleBulletEnemyCollisions, handlePlayerEnemyCollisions,
@@ -107,13 +107,22 @@ function loadGame(search = "", options = {}) {
       chooseUpgrade, updateLevel, takeDamage, settleRun, observeTelemetry,
       fireWeaponAttack, beginAttack, endAttack, updateWeaponRuntime, configureWeaponLoadout, activateWeaponSlot,
       get weaponEffects() { return weaponEffects; },
+      get equipmentRuntime() { return equipmentRuntime; },
+      get equipmentFeedback() { return equipmentFeedback; },
       get pendingLauncherEffects() { return pendingLauncherEffects; },
+      get battlefieldRuntime() { return battlefieldRuntime; },
       get telemetry() { return playtestTelemetry; },
       get discovery() { return enemyDiscovery; },
       get weapon() { return weapon; },
       get build() { return buildState; },
       get choices() { return currentUpgradeChoices; },
       get weaponRuntime() { return weaponRuntime; },
+      setEquipment(selection) { equipmentRuntime = CanvaWarEquipment.createRuntime(selection); },
+      setMouse(x, y) { mouse.x = x; mouse.y = y; },
+      prepareEquipment(selection) {
+        saveData.unlocks.equipment = Object.values(selection).filter(Boolean);
+        preparationEquipment = { armor: "", boots: "", core: "", ...selection };
+      },
       get state() {
         return { score, level, xp, isGameStarted, isChoosingUpgrade, isGameOver, isVictory,
           isAbandoned, isAbandonConfirmOpen, runPhase, stageIndex, stageRuntime, currentWave,
@@ -197,6 +206,169 @@ function current(game) { return game.telemetry.getCurrentRun(); }
 function session(game) { return game.telemetry.getSessionReport(); }
 function lastRun(game) { return session(game).runs.at(-1); }
 function currentEncounter(game) { return current(game).encounters.at(-1); }
+
+test("production Counter and Phase transitions emit exact Equipment telemetry and feedback", () => {
+  const counter = loadGame("?playtest=1");
+  counter.prepareEquipment({ armor: "counter-plate" }); counter.start();
+  const obstacle = counter.battlefieldRuntime.definition.obstacles[0];
+  counter.player.x = obstacle.x - 120; counter.player.y = obstacle.y + obstacle.height / 2;
+  const wallEnemy = enemy(counter, { x: obstacle.x - 28, y: counter.player.y, hp: 5, maxHp: 5 });
+  const upperEnemy = enemy(counter, { x: counter.player.x + 36, y: counter.player.y - 54, hp: 5, maxHp: 5 });
+  const lowerEnemy = enemy(counter, { x: counter.player.x + 28, y: counter.player.y + 54, hp: 5, maxHp: 5 });
+  counter.enemies.push(wallEnemy, upperEnemy, lowerEnemy);
+  const beforePositions = counter.enemies.map(target => ({ x: target.x, y: target.y, hp: target.hp }));
+  const boss = { x: counter.player.x + 20, y: counter.player.y, width: 90, height: 90, hp: 100, maxHp: 100 };
+  counter.setState({ boss }); const bossPosition = { x: boss.x, y: boss.y };
+  counter.takeDamage(1, "normal"); counter.takeDamage(1, "normal");
+  assert.equal(counter.equipmentFeedback.text, "COUNTER READY");
+  counter.setMouse(counter.player.x + 300, counter.player.y); counter.fireWeaponAttack();
+  const counterMetrics = currentEncounter(counter).equipment;
+  assert.equal(counterMetrics.counterArmed, 1); assert.equal(counterMetrics.counterConsumed, 1);
+  assert.equal(counterMetrics.counterEnemiesAffected, 3);
+  assert.equal(counterMetrics.counterStaggeredEnemies, 3);
+  assert.equal(counterMetrics.counterDisplacementTotal > 150, true);
+  assert.deepEqual({ x: boss.x, y: boss.y }, bossPosition);
+  assert.equal(wallEnemy.x + wallEnemy.width <= obstacle.x, true);
+  counter.enemies.forEach((target, index) => {
+    assert.equal(target.hp, beforePositions[index].hp);
+    assert.equal(target.equipmentStaggerRemaining, counter.context.CanvaWarEquipment.CALIBRATION.counterStaggerDuration);
+    assert.equal(counter.canEnemyAct(target), false);
+  });
+  counter.updateEnemies(0.1); assert.equal(counter.enemies.every(target => target.equipmentStaggerRemaining > 0), true);
+  counter.updateEnemies(0.2); assert.equal(counter.enemies.every(target => target.equipmentStaggerRemaining === 0), true);
+  assert.equal(counter.weaponEffects.some(effect => effect.kind === "equipment-counter"), true);
+
+  const phase = loadGame("?playtest=1");
+  phase.prepareEquipment({ boots: "phase-boots" }); phase.start();
+  phase.equipmentRuntime.phase.moving = 1.49; phase.keys.d = true; phase.update(0.05); phase.keys.d = false;
+  assert.equal(phase.equipmentFeedback.text, "PHASE READY");
+  phase.enemies.push(enemy(phase, { x: phase.player.x, y: phase.player.y, hp: 5, maxHp: 5 }));
+  phase.handlePlayerEnemyCollisions();
+  const phaseMetrics = currentEncounter(phase).equipment;
+  assert.equal(phaseMetrics.phaseArmed, 1); assert.equal(phaseMetrics.phaseConsumed, 1);
+  assert.equal(phaseMetrics.phaseCrosses, 1); assert.equal(phaseMetrics.phaseCooldownStarts, 1);
+  assert.equal(phase.weaponEffects.some(effect => effect.kind === "equipment-phase"), true);
+  assert.equal(phase.equipmentRuntime.phase.cooldown > 0, true);
+
+  phase.equipmentRuntime.phase.ready = true;
+  const beforeBoss = { ...phaseMetrics };
+  phase.setState({
+    boss: { x: phase.player.x, y: phase.player.y, width: phase.player.width,
+      height: phase.player.height, damage: 1 },
+    runPhase: "BOSS_ACTIVE"
+  });
+  phase.handleBossPlayerCollision();
+  assert.equal(phase.equipmentRuntime.phase.ready, true);
+  assert.equal(phaseMetrics.phaseConsumed, beforeBoss.phaseConsumed);
+  assert.equal(phaseMetrics.phaseCrosses, beforeBoss.phaseCrosses);
+  assert.equal(phaseMetrics.phaseCooldownStarts, beforeBoss.phaseCooldownStarts);
+});
+
+test("production Kinetic and Relay effects report waves, impacts, bolts, and hits without Weapon duplication", () => {
+  const kinetic = loadGame("?playtest=1");
+  kinetic.prepareEquipment({ boots: "kinetic-boots" }); kinetic.start();
+  kinetic.equipmentRuntime.kinetic.charge = 200;
+  kinetic.setMouse(kinetic.player.x + 300, kinetic.player.y); kinetic.fireWeaponAttack();
+  const storedCharge = kinetic.equipmentRuntime.kinetic.charge;
+  kinetic.keys.d = true; kinetic.update(0.5); kinetic.keys.d = false;
+  assert.equal(kinetic.equipmentRuntime.kinetic.charge, storedCharge);
+  kinetic.weaponRuntime.timeUntilNextShot = 0; kinetic.fireWeaponAttack();
+  assert.equal(kinetic.equipmentRuntime.kinetic.charge, storedCharge);
+  kinetic.update(0.9);
+  kinetic.equipmentRuntime.kinetic.charge = 419; kinetic.keys.d = true; kinetic.update(0.05); kinetic.keys.d = false;
+  kinetic.enemies.length = 0;
+  const kineticTargets = [
+    enemy(kinetic, { x: kinetic.player.x + 80, y: kinetic.player.y, hp: 5, maxHp: 5 }),
+    enemy(kinetic, { x: kinetic.player.x + 145, y: kinetic.player.y + 18, hp: 5, maxHp: 5 }),
+    enemy(kinetic, { x: kinetic.player.x + 215, y: kinetic.player.y - 22, hp: 5, maxHp: 5 })
+  ];
+  kinetic.enemies.push(...kineticTargets);
+  const kineticStarts = kineticTargets.map(target => ({ x: target.x, y: target.y }));
+  const boss = { x: kinetic.player.x + 120, y: kinetic.player.y, width: 90, height: 90,
+    hp: 100, maxHp: 100 };
+  kinetic.setState({ boss });
+  const bossStart = { x: boss.x, y: boss.y };
+  kinetic.setMouse(kinetic.player.x + 300, kinetic.player.y); kinetic.fireWeaponAttack();
+  const kineticMetrics = currentEncounter(kinetic).equipment;
+  assert.equal(kineticMetrics.kineticChargePausedByAttack, 2);
+  assert.equal(kineticMetrics.kineticChargeEligible, 1);
+  assert.equal(kineticMetrics.kineticChargeFull, 1); assert.equal(kineticMetrics.kineticConsumed, 1);
+  assert.equal(kineticMetrics.kineticWaves, 1); assert.equal(kineticMetrics.kineticEnemiesAffected, 3);
+  assert.equal(currentEncounter(kinetic).attackEvents, 3);
+  assert.equal(currentEncounter(kinetic).shotsFired, 3);
+  assert.equal(kinetic.weaponEffects.some(effect => effect.kind === "equipment-kinetic"), true);
+  kineticTargets.forEach((target, index) => {
+    assert.deepEqual({ x: target.x, y: target.y }, kineticStarts[index]);
+    assert.ok(target.equipmentKineticPush);
+  });
+  assert.deepEqual({ x: boss.x, y: boss.y }, bossStart);
+
+  const primaryTarget = kineticTargets[0];
+  kinetic.updateEnemies(primaryTarget.equipmentKineticPush.delay);
+  assert.deepEqual({ x: primaryTarget.x, y: primaryTarget.y }, kineticStarts[0]);
+  const pushStep = primaryTarget.equipmentKineticPush.duration / 4;
+  const stepDistances = [];
+  let previousPosition = { x: primaryTarget.x, y: primaryTarget.y };
+  for (let step = 0; step < 4; step++) {
+    kinetic.updateEnemies(pushStep);
+    stepDistances.push(Math.hypot(primaryTarget.x - previousPosition.x,
+      primaryTarget.y - previousPosition.y));
+    previousPosition = { x: primaryTarget.x, y: primaryTarget.y };
+  }
+  assert.equal(stepDistances.every(distance => distance > 0), true);
+  assert.equal(stepDistances.every((distance, index) => index === 0 || distance < stepDistances[index - 1]), true);
+  const totalPushDistance = Math.hypot(primaryTarget.x - kineticStarts[0].x,
+    primaryTarget.y - kineticStarts[0].y);
+  assert.equal(totalPushDistance <= kinetic.context.CanvaWarEquipment.CALIBRATION.kineticKnockback + 1e-6, true);
+  assert.equal(totalPushDistance > kinetic.context.CanvaWarEquipment.CALIBRATION.kineticKnockback * 0.95, true);
+  assert.equal(primaryTarget.equipmentKineticPush, undefined);
+  assert.equal(kineticMetrics.kineticEnemiesAffected, 3);
+  assert.equal(currentEncounter(kinetic).shotsFired, 3);
+  assert.deepEqual({ x: boss.x, y: boss.y }, bossStart);
+  const pushedX = primaryTarget.x;
+  primaryTarget.speed = 60;
+  kinetic.updateEnemies(0.1);
+  assert.equal(primaryTarget.x < pushedX, true);
+
+  const blockedKinetic = loadGame("?playtest=1");
+  blockedKinetic.prepareEquipment({ boots: "kinetic-boots" }); blockedKinetic.start();
+  const obstacle = blockedKinetic.battlefieldRuntime.definition.obstacles[0];
+  blockedKinetic.player.x = obstacle.x - 120;
+  blockedKinetic.player.y = obstacle.y + obstacle.height / 2;
+  const blockedTarget = enemy(blockedKinetic, { x: obstacle.x - 28,
+    y: blockedKinetic.player.y, hp: 5, maxHp: 5 });
+  blockedKinetic.enemies.push(blockedTarget);
+  blockedKinetic.equipmentRuntime.kinetic.ready = true;
+  blockedKinetic.setMouse(blockedKinetic.player.x + 300, blockedKinetic.player.y);
+  blockedKinetic.fireWeaponAttack();
+  for (let frame = 0; frame < 10; frame++) blockedKinetic.updateEnemies(0.05);
+  assert.equal(blockedTarget.x + blockedTarget.width <= obstacle.x + 1e-6, true);
+  assert.equal(blockedTarget.x - (obstacle.x - 28) <= 8 + 1e-6, true);
+  assert.equal(blockedTarget.equipmentKineticPush, undefined);
+
+  const relay = loadGame("?playtest=1");
+  relay.prepareEquipment({ core: "relay-core" }); relay.start();
+  relay.configureWeaponLoadout(["starter", "scatter"]);
+  relay.activateWeaponSlot(1); relay.activateWeaponSlot(0);
+  assert.equal(currentEncounter(relay).equipment.relayArmed, 0);
+  relay.setMouse(relay.player.x + 300, relay.player.y); relay.fireWeaponAttack();
+  relay.activateWeaponSlot(1); relay.weaponRuntime.timeUntilNextShot = 0;
+  relay.enemies.push(
+    enemy(relay, { x: relay.player.x + 90, y: relay.player.y, hp: 5, maxHp: 5 }),
+    enemy(relay, { x: relay.player.x + 175, y: relay.player.y + 8, hp: 5, maxHp: 5 }),
+    enemy(relay, { x: relay.player.x + 260, y: relay.player.y - 10, hp: 5, maxHp: 5 })
+  );
+  relay.fireWeaponAttack();
+  const relayMetrics = currentEncounter(relay).equipment;
+  assert.equal(relayMetrics.relayArmed, 1); assert.equal(relayMetrics.relayConsumed, 1);
+  assert.equal(relayMetrics.relayBolts, 1); assert.equal(relayMetrics.relayHits, 3);
+  assert.equal(relayMetrics.relayDistinctTargetsAffected, 3);
+  assert.equal(relayMetrics.relayMaxTargetsOnePulse, 3);
+  assert.equal(relay.enemies.every(target => target.hp === 4), true);
+  assert.equal(currentEncounter(relay).shotsFired, 1 + relay.weapon.projectileCount);
+  assert.equal(relay.weaponEffects.some(effect => effect.kind === "equipment-relay"), true);
+  assert.equal(current(relay).startingEquipment.core, "relay-core");
+});
 
 test("production Continuous Encounter exposes the same ten per-spawn types independently from Playtest Mode", () => {
   const normal = loadGame(); normal.start(); normal.startWave(2);
