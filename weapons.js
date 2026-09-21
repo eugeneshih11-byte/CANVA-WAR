@@ -38,6 +38,104 @@
   const STARTER = DEFINITIONS.starter;
   const WEAPON_LIST = freeze(Object.values(DEFINITIONS));
 
+  // Armory copy describes stable attack behavior. Numeric base stats are
+  // resolved from the Weapon and Build owners at render time, while Build
+  // progression remains entirely owned by build.js.
+  const WEAPON_REFERENCES = freeze({
+    starter: {
+      role: "Precise generalist",
+      overview: "A dependable single-projectile Weapon with a fast, direct firing pattern.",
+      intendedUse: "Use it as a flexible baseline for focused fire and straightforward projectile Builds.",
+      statFields: ["damage", "fireRate", "bulletSpeed", "projectileCount"],
+      mechanics: [
+        "Each attack fires one projectile in the aimed direction.",
+        "The projectile damages its first valid target, then ends."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Raises the cadence of its direct single-shot attacks.",
+        "heavy-shot": "Trades some cadence for stronger, larger projectiles.",
+        "split-shot": "Adds angled projectiles and reduces damage per projectile."
+      }
+    },
+    scatter: {
+      role: "Close-range fan",
+      overview: "A multi-projectile Weapon that fills a broad fan with short-range pellets.",
+      intendedUse: "Fight near groups or large targets where several pellets can connect before their range expires.",
+      statFields: ["damage", "fireRate", "bulletSpeed", "projectileCount", "spreadDegrees", "maxRange"],
+      mechanics: [
+        "Each attack fires five independent pellets with equal angular spacing across the fan.",
+        "Every pellet tracks its own hits and can damage one target before ending; separate pellets may hit the same target.",
+        "Pellets expire after their maximum travel range."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Produces pellet fans more often.",
+        "heavy-shot": "Strengthens every pellet while reducing fan cadence.",
+        "split-shot": "Adds pellets to the fan, fixes base spacing at 12°, and reduces damage per pellet."
+      }
+    },
+    piercer: {
+      role: "Line penetrator",
+      overview: "A fast penetrating projectile Weapon built to travel through aligned enemies.",
+      intendedUse: "Line up targets so one shot can spend its full traversal capacity.",
+      statFields: ["damage", "fireRate", "bulletSpeed", "projectileCount", "pierce"],
+      mechanics: [
+        "Each attack fires one fast projectile in the aimed direction.",
+        "Base Pierce 4 lets that projectile continue through four targets and end on the fifth distinct target.",
+        "A projectile cannot damage the same target twice during one traversal."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Sends penetrating lines more often.",
+        "heavy-shot": "Increases each traversal hit while reducing attack cadence.",
+        "split-shot": "Adds angled penetrating projectiles and reduces damage per projectile."
+      }
+    },
+    burst: {
+      role: "Committed precision volley",
+      overview: "A projectile Weapon that commits three closely spaced shots to one aimed direction.",
+      intendedUse: "Hold a target in the volley line so the complete sequence connects.",
+      statFields: ["damage", "fireRate", "bulletSpeed", "burstCount", "burstSpacing"],
+      mechanics: [
+        "Starting an attack commits all three shots using the aim captured at initiation.",
+        "Shots are released in sequence at the listed internal spacing.",
+        "Switching Weapons after initiation does not cancel the committed sequence."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Shortens the delay between complete Burst attacks, not their internal spacing.",
+        "heavy-shot": "Strengthens every shot in the sequence while reducing attack cadence."
+      }
+    },
+    launcher: {
+      role: "Impact area damage",
+      overview: "A slow projectile Weapon whose primary impact damages targets in an explosion.",
+      intendedUse: "Aim into groups and use the blast radius to catch nearby enemies together.",
+      statFields: ["damage", "fireRate", "bulletSpeed", "explosionRadius"],
+      mechanics: [
+        "The projectile detonates when it hits a target or blocking Battlefield geometry.",
+        "The primary explosion applies resolved damage once to each valid target inside its radius.",
+        "The projectile ends when its impact explosion resolves."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Launches impact explosions more often.",
+        "heavy-shot": "Strengthens each explosion while reducing launch cadence."
+      }
+    },
+    "arc-blade": {
+      role: "Close-range sweep",
+      overview: "An instant melee arc that strikes every valid target inside its aimed sweep.",
+      intendedUse: "Face clustered enemies at close range to damage several with one swing.",
+      statFields: ["damage", "fireRate", "sweepRange", "sweepHalfAngleDegrees"],
+      mechanics: [
+        "Each attack resolves immediately in a frontal arc centered on the aim direction.",
+        "Every valid target inside the sweep is hit once; no projectile is created.",
+        "Sweep half-angle measures from the aim line to either edge of the arc."
+      ],
+      sharedInteractions: {
+        "rapid-fire": "Allows melee sweeps more often.",
+        "heavy-shot": "Strengthens every target hit while reducing sweep cadence."
+      }
+    }
+  });
+
   function getProjectileAngles(aimAngle, projectileCount = 1, spreadDegrees = 0) {
     if (!Number.isFinite(aimAngle)) throw new Error("Invalid aim angle");
     if (!Number.isInteger(projectileCount) || projectileCount < 1) throw new Error("Invalid projectile count");
@@ -70,6 +168,7 @@
     STARTER_WEAPON: STARTER,
     DEFINITIONS,
     WEAPON_LIST,
+    WEAPON_REFERENCES,
     getProjectileAngles,
     getProjectileDirections,
     createSeededRng

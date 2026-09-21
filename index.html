@@ -4,67 +4,93 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260920-battlefield-hud">
+  <link rel="stylesheet" href="style.css?v=20260921-armory-reference">
 </head>
 <body>
   <main class="app">
     <section id="hubView" class="app-view hub-view" aria-labelledby="hubTitle">
       <div class="hub-panel">
         <h1 id="hubTitle">CANVA WAR</h1>
+        <p class="hub-points">POINTS <strong id="hubPoints">0</strong></p>
         <nav class="hub-menu" aria-label="Main menu">
           <button id="playButton" class="play-button" type="button">PLAY</button>
           <div class="meta-menu">
             <button id="shopButton" type="button">SHOP</button>
             <button id="armoryButton" type="button">ARMORY</button>
             <button id="equipmentButton" type="button">EQUIPMENT</button>
-            <button id="enemyCodexButton" type="button">ENEMY CODEX</button>
+            <button id="archiveButton" type="button">ARCHIVE</button>
+            <button id="deployablesButton" type="button">???</button>
           </div>
-          <fieldset id="playtestWeaponSelector" class="playtest-weapon-selector" hidden>
-            <legend>PLAYTEST LOADOUT · CHOOSE 1–2</legend>
-            <label><input type="checkbox" data-weapon-id="starter" checked> Starter</label>
-            <label><input type="checkbox" data-weapon-id="scatter"> Scatter</label>
-            <label><input type="checkbox" data-weapon-id="piercer"> Piercer</label>
-            <label><input type="checkbox" data-weapon-id="burst"> Burst</label>
-            <label><input type="checkbox" data-weapon-id="launcher"> Launcher</label>
-            <label><input type="checkbox" data-weapon-id="arc-blade"> Arc Blade</label>
-          </fieldset>
+          <div id="playtestMetaTools" class="playtest-meta-tools" hidden>
+            <button id="testPointsButton" type="button">+500 TEST POINTS</button>
+            <span id="testPointsStatus" role="status"></span>
+          </div>
         </nav>
       </div>
     </section>
 
     <section id="shopView" class="app-view meta-view" aria-labelledby="shopTitle" hidden>
       <div class="meta-panel">
+        <button id="shopBackButton" class="back-to-hub" type="button">← HUB</button>
         <p class="menu-kicker">META PROGRESSION</p>
         <h1 id="shopTitle">SHOP</h1>
-        <p class="meta-placeholder">Coming Soon</p>
         <p class="meta-data">POINTS <strong id="shopPoints">0</strong></p>
-        <button id="shopBackButton" class="back-to-hub" type="button">Back to Hub</button>
+        <p id="shopFeedback" class="meta-feedback" role="status"></p>
+        <div id="shopWeaponList" class="reference-list"></div>
       </div>
     </section>
 
     <section id="armoryView" class="app-view meta-view" aria-labelledby="armoryTitle" hidden>
       <div class="meta-panel">
+        <button id="armoryBackButton" class="back-to-hub" type="button">← HUB</button>
         <p class="menu-kicker">WEAPONS</p>
         <h1 id="armoryTitle">ARMORY</h1>
-        <p class="meta-placeholder">Owned Weapon</p>
-        <p class="meta-data" id="armoryWeaponName"></p>
-        <button id="armoryBackButton" class="back-to-hub" type="button">Back to Hub</button>
+        <div id="armoryWeaponList" class="reference-list"></div>
+        <article id="armoryDetail" class="reference-detail" aria-live="polite"></article>
       </div>
     </section>
 
     <section id="equipmentView" class="app-view meta-view" aria-labelledby="equipmentTitle" hidden>
       <div class="meta-panel">
+        <button id="equipmentBackButton" class="back-to-hub" type="button">← HUB</button>
         <p class="menu-kicker">LOADOUT</p>
         <h1 id="equipmentTitle">EQUIPMENT</h1>
-        <p class="meta-placeholder" id="equipmentStatus"></p>
-        <button id="equipmentBackButton" class="back-to-hub" type="button">Back to Hub</button>
+        <div id="equipmentList" class="reference-list"></div>
+        <article id="equipmentDetail" class="reference-detail" aria-live="polite"></article>
       </div>
+    </section>
+
+    <section id="preparationView" class="app-view meta-view" aria-labelledby="preparationTitle" hidden>
+      <div class="meta-panel">
+        <button id="preparationBackButton" class="back-to-hub" type="button">← HUB</button>
+        <p class="menu-kicker">PRE-RUN CONFIGURATION</p><h1 id="preparationTitle">PREPARATION</h1>
+        <p>Choose owned Weapons for this Run. Slot A is required; Slot B is optional.</p>
+        <div class="loadout-selectors"><label>WEAPON SLOT A <select id="preparationSlotA"></select></label><label>WEAPON SLOT B <select id="preparationSlotB"></select></label></div>
+        <p id="preparationFeedback" class="meta-feedback" role="status"></p>
+        <button id="deployButton" class="play-button" type="button">DEPLOY</button>
+      </div>
+    </section>
+
+    <section id="archiveView" class="app-view meta-view" aria-labelledby="archiveTitle" hidden>
+      <div class="meta-panel">
+        <button id="archiveBackButton" class="back-to-hub" type="button">← HUB</button>
+        <p class="menu-kicker">DISCOVERY ARCHIVE</p><h1 id="archiveTitle">ARCHIVE</h1>
+        <div class="archive-actions"><button id="enemyCodexButton" type="button">ENEMY CODEX</button><button id="combosButton" type="button">???</button></div>
+      </div>
+    </section>
+
+    <section id="combosView" class="app-view meta-view" aria-labelledby="combosTitle" hidden>
+      <div class="meta-panel"><button id="combosBackButton" class="back-to-hub" type="button">← ARCHIVE</button><p class="menu-kicker">DISCOVERED BUILDS</p><h1 id="combosTitle">COMBOS</h1><div id="comboList" class="reference-list"></div><article id="comboDetail" class="reference-detail"></article></div>
+    </section>
+
+    <section id="deployablesView" class="app-view meta-view" aria-labelledby="deployablesTitle" hidden>
+      <div class="meta-panel"><button id="deployablesBackButton" class="back-to-hub" type="button">← HUB</button><p class="menu-kicker">FUTURE SYSTEM</p><h1 id="deployablesTitle">???</h1><div class="reference-detail"><strong>SYSTEM LOCKED</strong><p>This reference system is not yet available.</p></div></div>
     </section>
 
     <section id="codexView" class="app-view codex-view" aria-labelledby="codexTitle" hidden>
       <div class="codex-panel">
         <header><div><p class="menu-kicker">DISCOVERED ENEMIES</p><h1 id="codexTitle">ENEMY CODEX</h1></div>
-          <button id="codexBackButton" class="back-to-hub" type="button">Back to Hub</button></header>
+          <button id="codexBackButton" class="back-to-hub" type="button">← ARCHIVE</button></header>
         <div id="enemyCodexGrid" class="enemy-codex-grid"></div>
       </div>
     </section>
@@ -208,19 +234,19 @@
     </section>
   </main>
 
-  <script src="settlement.js?v=20260920-battlefield-hud"></script>
-  <script src="battlefields.js?v=20260920-battlefield-hud"></script>
-  <script src="encounters.js?v=20260920-battlefield-hud"></script>
-  <script src="continuous-encounter.js?v=20260920-battlefield-hud"></script>
-  <script src="behaviors.js?v=20260920-battlefield-hud"></script>
-  <script src="weapons.js?v=20260920-battlefield-hud"></script>
-  <script src="build.js?v=20260920-battlefield-hud"></script>
-  <script src="layout.js?v=20260920-battlefield-hud"></script>
-  <script src="audio.js?v=20260920-battlefield-hud"></script>
-  <script src="enemy-discovery.js?v=20260920-battlefield-hud"></script>
-  <script src="telemetry.js?v=20260920-battlefield-hud"></script>
-  <script src="playtest-bridge.js?v=20260920-battlefield-hud"></script>
-  <script src="telemetry-ui.js?v=20260920-battlefield-hud"></script>
-  <script src="game.js?v=20260920-battlefield-hud"></script>
+  <script src="settlement.js?v=20260921-armory-reference"></script>
+  <script src="battlefields.js?v=20260921-armory-reference"></script>
+  <script src="encounters.js?v=20260921-armory-reference"></script>
+  <script src="continuous-encounter.js?v=20260921-armory-reference"></script>
+  <script src="behaviors.js?v=20260921-armory-reference"></script>
+  <script src="weapons.js?v=20260921-armory-reference"></script>
+  <script src="build.js?v=20260921-armory-reference"></script>
+  <script src="layout.js?v=20260921-armory-reference"></script>
+  <script src="audio.js?v=20260921-armory-reference"></script>
+  <script src="enemy-discovery.js?v=20260921-armory-reference"></script>
+  <script src="telemetry.js?v=20260921-armory-reference"></script>
+  <script src="playtest-bridge.js?v=20260921-armory-reference"></script>
+  <script src="telemetry-ui.js?v=20260921-armory-reference"></script>
+  <script src="game.js?v=20260921-armory-reference"></script>
 </body>
 </html>

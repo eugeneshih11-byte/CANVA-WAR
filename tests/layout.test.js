@@ -132,6 +132,17 @@ test("Hub, meta, and Codex views remain viewport-bound with a dominant Play cont
   assert.match(styleSource, /\.hub-view,\s*\.meta-view,\s*\.codex-view\s*\{[^}]*min-height:\s*100dvh;[^}]*overflow:\s*hidden;/s);
   assert.match(styleSource, /\.hub-panel,\s*\.meta-panel\s*\{[^}]*width:\s*min\(720px, calc\(100vw - 48px\)\);/s);
   assert.match(styleSource, /\.play-button\s*\{[^}]*min-height:\s*82px;/s);
-  assert.match(styleSource, /\.meta-menu\s*\{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\);/s);
+  assert.match(styleSource, /\.meta-menu\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\);/s);
   assert.match(styleSource, /\.codex-panel\s*\{[^}]*max-height:\s*calc\(100dvh - 32px\);/s);
+  assert.match(styleSource, /\.meta-view,\s*\.codex-view\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(styleSource, /\.meta-panel\s*>\s*\.back-to-hub\s*\{[^}]*display:\s*block;/s);
+});
+
+test("Armory reference stays compact and scrollable at short desktop and narrow mobile viewports", () => {
+  assert.match(styleSource, /#armoryView \.meta-panel\s*\{[^}]*width:\s*min\(980px, calc\(100vw - 48px\)\);/s);
+  assert.match(styleSource, /#armoryWeaponList\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\);/s);
+  assert.match(styleSource, /@media \(max-width:\s*620px\)\s*\{[^}]*#armoryWeaponList\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/s);
+  assert.match(styleSource, /\.reference-stats\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/s);
+  assert.match(styleSource, /\.meta-view,\s*\.codex-view\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(indexSource, /id="armoryBackButton" class="back-to-hub"/);
 });

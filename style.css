@@ -53,6 +53,8 @@ button:focus-visible {
 .hub-view,
 .meta-view,
 .codex-view {
+  height: 100vh;
+  height: 100dvh;
   min-height: 100vh;
   min-height: 100dvh;
   display: grid;
@@ -65,6 +67,12 @@ button:focus-visible {
     linear-gradient(160deg, #111827 0%, #070b14 100%);
 }
 
+.meta-view,
+.codex-view {
+  place-content: start center;
+  overflow-y: auto;
+}
+
 .hub-panel,
 .meta-panel {
   width: min(720px, calc(100vw - 48px));
@@ -73,6 +81,11 @@ button:focus-visible {
   padding: clamp(28px, 6vh, 52px);
   background: rgba(15, 23, 42, 0.92);
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+
+.meta-panel,
+.codex-panel {
+  margin-block: auto;
 }
 
 .menu-kicker {
@@ -94,6 +107,13 @@ button:focus-visible {
 .hub-status {
   margin: 14px 0 28px;
   color: #94a3b8;
+}
+
+.hub-points {
+  margin: 14px 0 20px;
+  color: #fde68a;
+  font-weight: 800;
+  letter-spacing: .08em;
 }
 
 .hub-menu {
@@ -119,7 +139,7 @@ button:focus-visible {
 
 .meta-menu {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -129,21 +149,18 @@ button:focus-visible {
   letter-spacing: 0.06em;
 }
 
-.playtest-weapon-selector {
+.playtest-meta-tools {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px 10px;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px;
   margin: 0;
   padding: 10px;
   border: 1px solid #475569;
   border-radius: 8px;
   color: #cbd5e1;
   font-size: 11px;
-  text-align: left;
 }
-
-.playtest-weapon-selector[hidden] { display: none; }
-.playtest-weapon-selector legend { padding: 0 6px; color: #a5b4fc; font-weight: 800; }
 
 .codex-panel {
   width: min(1080px, calc(100vw - 32px));
@@ -195,6 +212,49 @@ button:focus-visible {
   min-width: 160px;
   padding: 10px 18px;
   font-weight: 700;
+}
+
+.meta-panel > .back-to-hub {
+  display: block;
+  margin: 0 0 18px;
+}
+
+.reference-list { display: grid; gap: 8px; margin: 20px 0; text-align: left; }
+.reference-card, .reference-detail, .loadout-selectors label { display: grid; gap: 7px; padding: 12px; border: 1px solid #475569; border-radius: 8px; background: #111827; }
+.reference-card { grid-template-columns: 1fr auto auto; align-items: center; }
+.reference-detail { min-height: 90px; margin: 12px 0 20px; text-align: left; color: #cbd5e1; }
+.reference-detail h2 { margin: 0; color: #f8fafc; }
+.reference-detail p { margin: 0; }
+#armoryView .meta-panel { width: min(980px, calc(100vw - 48px)); }
+#armoryWeaponList { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#armoryWeaponList button { min-width: 0; }
+#armoryDetail { gap: 10px; padding: clamp(14px, 2.5vw, 24px); }
+.reference-eyebrow { color: #94a3b8; font-size: 11px; font-weight: 800; letter-spacing: .1em; }
+.reference-role { color: #fde68a; font-size: 17px; font-weight: 800; }
+.reference-copy { line-height: 1.55; }
+.reference-section { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #334155; }
+.reference-section h3 { margin: 0; color: #a5b4fc; font-size: 13px; letter-spacing: .1em; }
+.reference-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 18px; margin: 0; }
+.reference-stats dt { color: #94a3b8; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.reference-stats dd { margin: 1px 0 0; color: #f8fafc; font-weight: 800; }
+.reference-bullets { display: grid; gap: 6px; margin: 0; padding-left: 20px; line-height: 1.45; }
+.reference-entry { display: grid; gap: 7px; padding: 11px; border: 1px solid #334155; border-radius: 7px; background: #0b1220; }
+.reference-entry h4 { margin: 0; color: #f8fafc; font-size: 15px; }
+.reference-ranks { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 2px 0 0; }
+.reference-ranks dt { color: #fde68a; font-size: 11px; font-weight: 850; letter-spacing: .05em; }
+.reference-ranks dd { min-width: 0; margin: 0; }
+.reference-requirements { color: #c4b5fd; font-size: 12px; font-weight: 750; }
+.reference-interaction { color: #93c5fd; font-size: 12px; }
+.reference-empty { color: #94a3b8; font-style: italic; }
+.reference-combo-hidden { color: #64748b; font-size: 20px; font-weight: 900; letter-spacing: .18em; }
+.meta-feedback { min-height: 1.3em; color: #fcd34d; }
+.loadout-selectors { display: grid; gap: 12px; margin: 22px 0; text-align: left; }
+.loadout-selectors select { padding: 8px; border: 1px solid #64748b; border-radius: 5px; color: #f8fafc; background: #0f172a; }
+.archive-actions { display: grid; gap: 10px; margin: 24px 0; }
+
+@media (max-width: 620px) {
+  #armoryWeaponList { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-stats { grid-template-columns: 1fr; }
 }
 
 .game-screen {

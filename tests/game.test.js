@@ -484,6 +484,7 @@ function loadGame(initialStorage = {}, options = {}) {
 
 function startGame(game, { discoverAll = true } = {}) {
   game.listeners["playButton:click"]();
+  game.listeners["deployButton:click"]();
   for (let guard = 0; guard < 12; guard++) {
     const phase = game.getState().runPhase;
     if (phase === "INTRODUCTION_PENDING") game.update(0);
@@ -868,12 +869,12 @@ function testMetaViewsAndInputIsolation() {
 
   game.listeners["armoryButton:click"]();
   assert.equal(game.getCurrentView(), "armory");
-  assert.equal(game.elements.armoryWeaponName.textContent, "Starter");
+  assert.equal(game.elements.armoryWeaponList.children[0].textContent, "Starter");
   game.listeners["armoryBackButton:click"]();
 
   game.listeners["equipmentButton:click"]();
   assert.equal(game.getCurrentView(), "equipment");
-  assert.equal(game.elements.equipmentStatus.textContent, "No equipment unlocked");
+  assert.match(game.elements.equipmentList.textContent, /No Equipment content/);
   game.listeners["equipmentBackButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
   assert.equal(game.getState().isGameStarted, false);
@@ -933,7 +934,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260920-battlefield-hud"/);
+  assert.match(indexSource, /href="style\.css\?v=20260921-armory-reference"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
@@ -958,7 +959,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260920-battlefield-hud";
+  const scriptVersion = "20260921-armory-reference";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
   assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js",
@@ -972,7 +973,7 @@ function testSaveDefaultsAndRoundTrip() {
   assert.deepEqual(JSON.parse(JSON.stringify(defaultSave)), {
     version: 2,
     progression: { highestStage: 1, defeatedBosses: [], points: 0 },
-    unlocks: { weapons: ["starter"], equipment: [], deployables: [], summons: [] },
+    unlocks: { weapons: ["starter"], equipment: [], deployables: [], summons: [], combos: [] },
     statistics: { totalRuns: 0, totalKills: 0 }
   });
   assert.equal(game.getSaveData().version, 2);
@@ -998,7 +999,7 @@ function testVersionOneSaveMigratesPoints() {
     ...legacySave,
     version: 2,
     progression: { ...legacySave.progression, points: 0 },
-    unlocks: { ...legacySave.unlocks, deployables: [], summons: [] }
+    unlocks: { ...legacySave.unlocks, deployables: [], summons: [], combos: [] }
   });
 }
 
@@ -3833,20 +3834,173 @@ test("Piercer playtest route uses ranked cards, legal Rail Array, hidden discove
   assert.match(detailText, /Kinetic Cascade/);
 });
 
-test("production starts Starter-only while playtest selection equips one or two of six", () => {
-  const production = loadGame(); startGame(production);
+test("Preparation is the only pre-Run loadout authority and Shop uses real ownership", () => {
+  const production = loadGame();
+  production.listeners["playButton:click"]();
+  assert.equal(production.getCurrentView(), "preparation");
+  assert.equal(production.getState().isGameStarted, false);
+  assert.equal(production.elements.playtestMetaTools.hidden, true);
+  production.listeners["deployButton:click"]();
   assert.deepEqual(Array.from(production.weaponSlots, slot => slot.weaponId), ["starter"]);
 
   const playtest = loadGame({}, { search: "?playtest=1" });
-  const inputs = playtest.elements.playtestWeaponSelector.children;
-  inputs.forEach(input => { input.checked = ["scatter", "arc-blade"].includes(input.dataset.weaponId); });
-  playtest.listeners["playtestWeaponSelector:change"]({ target: inputs[1] });
-  startGame(playtest);
-  assert.equal(inputs.length, 6);
-  assert.deepEqual(Array.from(playtest.weaponSlots, slot => slot.weaponId), ["scatter", "arc-blade"]);
-  inputs[2].checked = true;
-  playtest.listeners["playtestWeaponSelector:change"]({ target: inputs[2] });
-  assert.equal(inputs.filter(input => input.checked).length, 2);
+  assert.equal(playtest.elements.playtestMetaTools.hidden, false);
+  playtest.listeners["playButton:click"]();
+  playtest.listeners["preparationSlotA:change"]({ target: { value: "scatter" } });
+  assert.equal(playtest.elements.preparationSlotA.value, "starter");
+  playtest.listeners["testPointsButton:click"]();
+  assert.equal(playtest.getSaveData().progression.points, 500);
+  playtest.listeners["shopButton:click"]();
+  const buy = playtest.elements.shopWeaponList.children.find(card => card.textContent.includes("Scatter")).children.at(-1);
+  buy.click();
+  assert.equal(playtest.getSaveData().progression.points, 400);
+  assert.deepEqual(Array.from(playtest.getSaveData().unlocks.weapons), ["starter", "scatter"]);
+  playtest.listeners["playButton:click"]();
+  playtest.listeners["preparationSlotA:change"]({ target: { value: "scatter" } });
+  playtest.listeners["preparationSlotB:change"]({ target: { value: "scatter" } });
+  assert.equal(playtest.elements.preparationSlotB.value, "");
+  playtest.listeners["deployButton:click"]();
+  assert.deepEqual(Array.from(playtest.weaponSlots, slot => slot.weaponId), ["scatter"]);
+});
+
+test("visible meta navigation and real clicks preserve one Shop purchase through Armory and Preparation", () => {
+  const game = loadGame({}, { search: "?playtest=1" });
+  assert.equal(game.elements.hubPoints.textContent, "0");
+  game.listeners["testPointsButton:click"]();
+  assert.equal(game.getSaveData().progression.points, 500);
+  assert.equal(game.elements.hubPoints.textContent, "500");
+  assert.deepEqual(Array.from(game.getSaveData().unlocks.weapons), ["starter"]);
+
+  game.listeners["shopButton:click"]();
+  const scatterCard = game.elements.shopWeaponList.children.find(card => card.textContent.includes("Scatter"));
+  const buy = scatterCard.children.at(-1);
+  buy.click();
+  buy.click();
+  assert.equal(game.getSaveData().progression.points, 400);
+  assert.deepEqual(Array.from(game.getSaveData().unlocks.weapons), ["starter", "scatter"]);
+  assert.match(game.elements.shopWeaponList.textContent, /ScatterOWNED/);
+  assert.match(game.elements.shopFeedback.textContent, /Scatter purchased/);
+  game.listeners["shopBackButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+
+  game.listeners["armoryButton:click"]();
+  const scatterReference = game.elements.armoryWeaponList.children.find(button => button.textContent === "Scatter");
+  scatterReference.click();
+  assert.match(game.elements.armoryDetail.textContent, /Scatter/);
+  assert.match(game.elements.armoryDetail.textContent, /COMBOS\?\?\?/);
+  assert.doesNotMatch(game.elements.armoryDetail.textContent, /Crossfire/);
+  game.listeners["armoryBackButton:click"]();
+
+  game.listeners["playButton:click"]();
+  assert.match(game.elements.preparationSlotA.textContent, /Starter/);
+  assert.match(game.elements.preparationSlotA.textContent, /Scatter/);
+  game.listeners["preparationSlotB:change"]({ target: { value: "scatter" } });
+  game.listeners["preparationBackButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+  assert.equal(game.getState().isGameStarted, false);
+  game.listeners["playButton:click"]();
+  assert.equal(game.elements.preparationSlotB.value, "scatter");
+});
+
+test("Armory renders complete canonical references for all six owned Weapons", () => {
+  const game = loadGame();
+  const save = game.createDefaultSaveData();
+  save.unlocks.weapons = ["starter", "scatter", "piercer", "burst", "launcher", "arc-blade"];
+  game.setSaveData(save);
+  game.listeners["armoryButton:click"]();
+
+  const expectations = {
+    Starter: ["Precise generalist", "Base damage2", "Attack rate4 / second", "HOW IT WORKS",
+      "No Weapon-specific Mod", "No Weapon-specific Evolution", "Rapid Fire", "Split Shot",
+      "No Combo is currently defined"],
+    Scatter: ["Close-range fan", "Base damage2", "Projectiles5", "Adjacent spacing14°", "Maximum travel260 px",
+      "Wide Pattern", "RANK 2Pellet spacing +6°", "Saturation Volley",
+      "Wide Pattern Rank 2 + Split Shot Rank 2", "COMBOS???"],
+    Piercer: ["Line penetrator", "Base damage2", "Projectile speed720 px / second", "Additional pierces4",
+      "end on the fifth distinct target", "Deep Bore", "RANK 2+2 Pierce", "Rail Array",
+      "Deep Bore Rank 2 + Split Shot Rank 2", "COMBOS???"],
+    Burst: ["Committed precision volley", "Base damage2", "Shots per Burst3", "Internal shot spacing0.110 seconds",
+      "commits all three shots", "Tight Cadence", "RANK 2Internal spacing 0.085s → 0.060s",
+      "Execution Protocol", "Tight Cadence Rank 2 + Heavy Shot Rank 2", "COMBOS???"],
+    Launcher: ["Impact area damage", "Base damage2", "Attack rate0.8 / second", "Explosion radius80 px",
+      "blocking Battlefield geometry", "Cluster Shell", "RANK 2Increases to 3 cluster explosions",
+      "Siege Bloom", "Cluster Shell Rank 2 + Heavy Shot Rank 2", "COMBOS???"],
+    "Arc Blade": ["Close-range sweep", "Sweep range105 px", "Sweep half-angle55°",
+      "no projectile is created", "Wide Arc", "RANK 2+20° sweep half-angle",
+      "Cyclone Blade", "Wide Arc Rank 2 + Rapid Fire Rank 2", "COMBOS???"]
+  };
+
+  for (const [weaponName, fragments] of Object.entries(expectations)) {
+    const button = game.elements.armoryWeaponList.children.find(item => item.textContent === weaponName);
+    assert.ok(button, `${weaponName} appears in the owned Weapon list`);
+    button.click();
+    const text = game.elements.armoryDetail.textContent;
+    for (const fragment of fragments) assert.match(text, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(text, /BASE ATTACK/);
+    assert.match(text, /COMPATIBLE SHARED UPGRADES/);
+  }
+});
+
+test("Armory hides locked Weapon and Combo identities until their real unlock states allow them", () => {
+  const locked = loadGame();
+  locked.listeners["armoryButton:click"]();
+  assert.equal(locked.elements.armoryWeaponList.children.length, 6);
+  assert.equal(locked.elements.armoryWeaponList.children.filter(button => button.textContent === "???").length, 5);
+  assert.doesNotMatch(locked.elements.armoryWeaponList.textContent, /Scatter|Piercer|Burst|Launcher|Arc Blade/);
+
+  const game = loadGame();
+  const save = game.createDefaultSaveData();
+  save.unlocks.weapons = ["starter", "scatter"];
+  game.setSaveData(save);
+  game.listeners["armoryButton:click"]();
+  const scatter = game.elements.armoryWeaponList.children.find(button => button.textContent === "Scatter");
+  scatter.click();
+  const hiddenText = game.elements.armoryDetail.textContent;
+  assert.match(hiddenText, /COMBOS\?\?\?/);
+  assert.doesNotMatch(hiddenText, /Crossfire|four-target|Rapid Fire Rank 2/);
+
+  save.unlocks.combos = ["crossfire"];
+  game.setSaveData(save);
+  scatter.click();
+  const discoveredText = game.elements.armoryDetail.textContent;
+  assert.match(discoveredText, /Crossfire/);
+  assert.match(discoveredText, /Saturation Volley \+ Rapid Fire Rank 2/);
+  assert.match(discoveredText, /four-target Scatter volley readies one interleaved follow-up fan/);
+});
+
+test("every reachable secondary view returns through visible product navigation", () => {
+  const game = loadGame();
+  for (const [open, back, view] of [
+    ["playButton:click", "preparationBackButton:click", "preparation"],
+    ["shopButton:click", "shopBackButton:click", "shop"],
+    ["armoryButton:click", "armoryBackButton:click", "armory"],
+    ["equipmentButton:click", "equipmentBackButton:click", "equipment"],
+    ["archiveButton:click", "archiveBackButton:click", "archive"],
+    ["deployablesButton:click", "deployablesBackButton:click", "deployables"]
+  ]) {
+    game.listeners[open]();
+    assert.equal(game.getCurrentView(), view);
+    game.listeners[back]();
+    assert.equal(game.getCurrentView(), "hub");
+    assert.equal(game.getState().isGameStarted, false);
+  }
+  game.listeners["archiveButton:click"]();
+  game.listeners["enemyCodexButton:click"]();
+  assert.equal(game.getCurrentView(), "codex");
+  game.listeners["codexBackButton:click"]();
+  assert.equal(game.getCurrentView(), "archive");
+  game.listeners["archiveBackButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+});
+
+test("normal mode cannot use test Points or provisional Shop purchasing", () => {
+  const game = loadGame();
+  game.listeners["testPointsButton:click"]();
+  assert.equal(game.getSaveData().progression.points, 0);
+  assert.equal(game.elements.playtestMetaTools.hidden, true);
+  game.listeners["shopButton:click"]();
+  assert.equal(game.elements.shopWeaponList.textContent.includes("BUY"), false);
+  assert.equal(game.elements.shopWeaponList.textContent.includes("LOCKED"), true);
 });
 
 test("playtest-only Build demo deterministically exercises Evolution then Combo discovery", () => {
@@ -3893,6 +4047,7 @@ test("playtest-only Wave Coming demo uses the real non-modal transition", () => 
 test("enemy discovery persists across restart and reload and Codex never creates Run state", () => {
   const first = loadGame();
   first.listeners["playButton:click"]();
+  first.listeners["deployButton:click"]();
   assert.equal(first.getState().runPhase, "INTRODUCTION_PENDING");
   first.update(0);
   assert.equal(first.getState().currentEnemyIntroduction.type, "normal");
@@ -3914,6 +4069,7 @@ test("enemy discovery persists across restart and reload and Codex never creates
   assert.equal(reloaded.getState().isGameStarted, false);
   assert.equal(reloaded.enemies.length, 0);
   reloaded.listeners["playButton:click"]();
+  reloaded.listeners["deployButton:click"]();
   assert.equal(reloaded.getState().runPhase, "WAVE_ACTIVE");
 });
 

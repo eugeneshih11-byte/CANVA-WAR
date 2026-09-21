@@ -151,6 +151,7 @@ function loadGame(search = "", options = {}) {
     getRandomCalls: () => randomCalls,
     start({ discoverAll = true } = {}) {
       listeners["playButton:click"]();
+      listeners["deployButton:click"]();
       for (let guard = 0; guard < 12; guard++) {
         if (context.__testGame.state.runPhase === "INTRODUCTION_PENDING") context.__testGame.update(0);
         else if (context.__testGame.state.runPhase === "INTRODUCTION_ACTIVE") context.__testGame.dismissEnemyIntroduction();

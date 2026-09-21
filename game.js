@@ -21,13 +21,19 @@ const hubView = document.getElementById("hubView");
 const shopView = document.getElementById("shopView");
 const armoryView = document.getElementById("armoryView");
 const equipmentView = document.getElementById("equipmentView");
+const preparationView = document.getElementById("preparationView");
+const archiveView = document.getElementById("archiveView");
+const combosView = document.getElementById("combosView");
+const deployablesView = document.getElementById("deployablesView");
 const codexView = document.getElementById("codexView");
 const gameView = document.getElementById("gameView");
 const playButton = document.getElementById("playButton");
 const enemyCodexButton = document.getElementById("enemyCodexButton");
 const codexBackButton = document.getElementById("codexBackButton");
 const enemyCodexGrid = document.getElementById("enemyCodexGrid");
-const playtestWeaponSelector = document.getElementById("playtestWeaponSelector");
+const preparationSlotA = document.getElementById("preparationSlotA");
+const preparationSlotB = document.getElementById("preparationSlotB");
+const preparationFeedback = document.getElementById("preparationFeedback");
 const backToHubButton = document.getElementById("backToHubButton");
 const hpValue = document.getElementById("hpValue");
 const hpBar = document.getElementById("hpBar");
@@ -67,6 +73,10 @@ const APP_VIEWS = Object.freeze({
   SHOP: "shop",
   ARMORY: "armory",
   EQUIPMENT: "equipment",
+  PREPARATION: "preparation",
+  ARCHIVE: "archive",
+  COMBOS: "combos",
+  DEPLOYABLES: "deployables",
   CODEX: "codex",
   GAME: "game"
 });
@@ -75,6 +85,10 @@ const appViews = Object.freeze({
   [APP_VIEWS.SHOP]: shopView,
   [APP_VIEWS.ARMORY]: armoryView,
   [APP_VIEWS.EQUIPMENT]: equipmentView,
+  [APP_VIEWS.PREPARATION]: preparationView,
+  [APP_VIEWS.ARCHIVE]: archiveView,
+  [APP_VIEWS.COMBOS]: combosView,
+  [APP_VIEWS.DEPLOYABLES]: deployablesView,
   [APP_VIEWS.CODEX]: codexView,
   [APP_VIEWS.GAME]: gameView
 });
@@ -102,7 +116,8 @@ function createDefaultSaveData() {
       weapons: ["starter"],
       equipment: [],
       deployables: [],
-      summons: []
+      summons: [],
+      combos: []
     },
     statistics: {
       totalRuns: 0,
@@ -125,6 +140,7 @@ function isValidSaveData(data) {
     Array.isArray(data.unlocks.equipment) &&
     Array.isArray(data.unlocks.deployables) &&
     Array.isArray(data.unlocks.summons) &&
+    Array.isArray(data.unlocks.combos) &&
     data.statistics &&
     typeof data.statistics.totalRuns === "number" &&
     typeof data.statistics.totalKills === "number"
@@ -143,19 +159,20 @@ function migrateSaveData(data) {
       unlocks: {
         ...data.unlocks,
         deployables: [],
-        summons: []
+        summons: [], combos: []
       }
     };
   }
 
   if (data && typeof data === "object" && data.version === 2 && data.unlocks &&
-      (!Array.isArray(data.unlocks.deployables) || !Array.isArray(data.unlocks.summons))) {
+      (!Array.isArray(data.unlocks.deployables) || !Array.isArray(data.unlocks.summons) || !Array.isArray(data.unlocks.combos))) {
     return {
       ...data,
       unlocks: {
         ...data.unlocks,
         deployables: Array.isArray(data.unlocks.deployables) ? data.unlocks.deployables : [],
-        summons: Array.isArray(data.unlocks.summons) ? data.unlocks.summons : []
+        summons: Array.isArray(data.unlocks.summons) ? data.unlocks.summons : [],
+        combos: Array.isArray(data.unlocks.combos) ? data.unlocks.combos.filter(id => RunBuild.COMBOS[id]) : []
       }
     };
   }
@@ -306,11 +323,28 @@ function configureWeaponLoadout(ids = [Weapons.STARTER.id]) {
   return weaponSlots.map(slot => slot.weaponId);
 }
 
-function selectedPlaytestWeaponIds() {
-  if (!isPlaytestMode || !playtestWeaponSelector?.querySelectorAll) return [Weapons.STARTER.id];
-  const selected = [...playtestWeaponSelector.querySelectorAll("input[data-weapon-id]:checked")]
-    .map(input => input.dataset.weaponId).filter(id => Weapons.DEFINITIONS[id]).slice(0, 2);
-  return selected.length ? selected : [Weapons.STARTER.id];
+const PLAYTEST_WEAPON_PRICE = 100;
+const PLAYTEST_PURCHASABLE_WEAPON_IDS = Object.freeze(Weapons.WEAPON_LIST
+  .map(weapon => weapon.id).filter(id => id !== Weapons.STARTER.id));
+let preparationLoadout = [Weapons.STARTER.id];
+
+function ownedWeaponIds() {
+  const owned = new Set(saveData.unlocks.weapons.filter(id => Weapons.DEFINITIONS[id]));
+  owned.add(Weapons.STARTER.id);
+  return Weapons.WEAPON_LIST.map(weapon => weapon.id).filter(id => owned.has(id));
+}
+
+function hasDiscoveredCombo(comboId) {
+  return saveData.unlocks.combos.includes(comboId);
+}
+
+function formatComboRequirements(combo) {
+  return combo.requirements.map(requirement => {
+    if (requirement.kind === "weapon-evolution") return RunBuild.WEAPON_EVOLUTIONS[requirement.id].name;
+    if (requirement.kind === "weapon-mod") return `${RunBuild.WEAPON_MODS[requirement.id].name} Rank ${requirement.rank}`;
+    if (requirement.kind === "shared-upgrade") return `${RunBuild.SHARED_UPGRADES[requirement.id].name} Rank ${requirement.rank}`;
+    return `${RunBuild.PASSIVES[requirement.id].name} Rank ${requirement.rank}`;
+  }).join(" + ");
 }
 
 function activateWeaponSlot(index, { record = true } = {}) {
@@ -769,20 +803,19 @@ const mouse = {
 };
 
 function renderMetaView(view) {
+  if (view === APP_VIEWS.HUB) {
+    const hubPoints = document.getElementById("hubPoints");
+    if (hubPoints) hubPoints.textContent = saveData.progression.points;
+  }
   if (view === APP_VIEWS.SHOP) {
     document.getElementById("shopPoints").textContent = saveData.progression.points;
+    renderShop();
   }
-  if (view === APP_VIEWS.ARMORY) {
-    document.getElementById("armoryWeaponName").textContent = saveData.unlocks.weapons.includes(Weapons.STARTER.id)
-      ? Weapons.STARTER.name
-      : "No weapons unlocked";
-  }
-  if (view === APP_VIEWS.EQUIPMENT) {
-    const equipmentCount = saveData.unlocks.equipment.length;
-    document.getElementById("equipmentStatus").textContent = equipmentCount === 0
-      ? "No equipment unlocked"
-      : `${equipmentCount} equipment unlocked`;
-  }
+  if (view === APP_VIEWS.ARMORY) renderArmory();
+  if (view === APP_VIEWS.EQUIPMENT) renderEquipment();
+  if (view === APP_VIEWS.PREPARATION) renderPreparation();
+  if (view === APP_VIEWS.ARCHIVE) renderArchive();
+  if (view === APP_VIEWS.COMBOS) renderCombos();
   if (view === APP_VIEWS.CODEX) renderEnemyCodex();
 }
 
@@ -827,7 +860,209 @@ function startGameplay() {
   updateHud();
 }
 
-playButton.addEventListener("click", startGameplay);
+function renderPreparation() {
+  const owned = ownedWeaponIds();
+  if (!owned.includes(preparationLoadout[0])) preparationLoadout = [Weapons.STARTER.id];
+  if (preparationLoadout[1] && (!owned.includes(preparationLoadout[1]) || preparationLoadout[1] === preparationLoadout[0])) preparationLoadout = [preparationLoadout[0]];
+  const renderOptions = (select, emptyAllowed) => {
+    if (!select) return;
+    select.textContent = "";
+    if (emptyAllowed) {
+      const empty = document.createElement("option"); empty.value = ""; empty.textContent = "Empty"; select.append(empty);
+    }
+    for (const id of owned) { const option = document.createElement("option"); option.value = id; option.textContent = Weapons.DEFINITIONS[id].name; select.append(option); }
+  };
+  renderOptions(preparationSlotA, false); renderOptions(preparationSlotB, true);
+  if (preparationSlotA) preparationSlotA.value = preparationLoadout[0];
+  if (preparationSlotB) preparationSlotB.value = preparationLoadout[1] || "";
+  if (preparationFeedback) preparationFeedback.textContent = "";
+}
+
+function updatePreparationSlot(slot, weaponId) {
+  const owned = ownedWeaponIds();
+  if ((slot === 0 && !owned.includes(weaponId)) || (slot === 1 && weaponId && !owned.includes(weaponId))) return false;
+  const next = [...preparationLoadout];
+  if (slot === 0) next[0] = weaponId;
+  else if (weaponId) next[1] = weaponId; else next.length = 1;
+  if (next[0] === next[1]) { if (preparationFeedback) preparationFeedback.textContent = "A Weapon can only occupy one slot."; renderPreparation(); return false; }
+  preparationLoadout = next; renderPreparation(); return true;
+}
+
+function deployPreparation() {
+  const owned = ownedWeaponIds();
+  if (!owned.includes(preparationLoadout[0]) || (preparationLoadout[1] && (!owned.includes(preparationLoadout[1]) || preparationLoadout[1] === preparationLoadout[0]))) return false;
+  configureWeaponLoadout(preparationLoadout); startGameplay(); return true;
+}
+
+function referenceButton(label, handler) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.addEventListener("click", handler); return button; }
+function renderShop() {
+  const list = document.getElementById("shopWeaponList"), feedback = document.getElementById("shopFeedback"); if (!list) return;
+  list.textContent = ""; if (feedback) feedback.textContent = "";
+  for (const weapon of Weapons.WEAPON_LIST) {
+    const card = document.createElement("article"); card.className = "reference-card"; card.append(textElement("strong", "", weapon.name));
+    if (ownedWeaponIds().includes(weapon.id)) card.append(textElement("span", "", "OWNED"));
+    else if (!isPlaytestMode || !PLAYTEST_PURCHASABLE_WEAPON_IDS.includes(weapon.id)) card.append(textElement("span", "", "LOCKED"));
+    else { card.append(textElement("span", "", `${PLAYTEST_WEAPON_PRICE} POINTS`), referenceButton("BUY", () => buyPlaytestWeapon(weapon.id))); }
+    list.append(card);
+  }
+}
+function buyPlaytestWeapon(weaponId) {
+  const feedback = document.getElementById("shopFeedback");
+  if (!isPlaytestMode || !PLAYTEST_PURCHASABLE_WEAPON_IDS.includes(weaponId) || ownedWeaponIds().includes(weaponId)) return false;
+  if (saveData.progression.points < PLAYTEST_WEAPON_PRICE) { if (feedback) feedback.textContent = "Not enough Points."; return false; }
+  saveData.progression.points -= PLAYTEST_WEAPON_PRICE; saveData.unlocks.weapons.push(weaponId); saveGame(); renderMetaView(APP_VIEWS.SHOP);
+  if (feedback) feedback.textContent = `${Weapons.DEFINITIONS[weaponId].name} purchased.`;
+  return true;
+}
+function renderArmory() {
+  const list = document.getElementById("armoryWeaponList"), detail = document.getElementById("armoryDetail"); if (!list || !detail) return;
+  list.textContent = ""; detail.textContent = "Select an owned Weapon.";
+  for (const weapon of Weapons.WEAPON_LIST) {
+    if (!ownedWeaponIds().includes(weapon.id)) { list.append(referenceButton("???", () => {})); continue; }
+    list.append(referenceButton(weapon.name, () => renderWeaponDetail(weapon)));
+  }
+}
+
+const WEAPON_STAT_PRESENTATION = Object.freeze({
+  damage: { label: "Base damage", format: value => String(value) },
+  fireRate: { label: "Attack rate", format: value => `${value} / second` },
+  bulletSpeed: { label: "Projectile speed", format: value => `${value} px / second` },
+  projectileCount: { label: "Projectiles", format: value => String(value) },
+  spreadDegrees: { label: "Adjacent spacing", format: value => `${value}°` },
+  maxRange: { label: "Maximum travel", format: value => `${value} px` },
+  pierce: { label: "Additional pierces", format: value => String(value) },
+  burstCount: { label: "Shots per Burst", format: value => String(value) },
+  burstSpacing: { label: "Internal shot spacing", format: value => `${value.toFixed(3)} seconds` },
+  explosionRadius: { label: "Explosion radius", format: value => `${value} px` },
+  sweepRange: { label: "Sweep range", format: value => `${value} px` },
+  sweepHalfAngleDegrees: { label: "Sweep half-angle", format: value => `${value}°` }
+});
+
+function appendReferenceSection(detail, title, ...content) {
+  const section = document.createElement("section");
+  section.className = "reference-section";
+  section.append(textElement("h3", "", title), ...content);
+  detail.append(section);
+  return section;
+}
+
+function referenceList(lines) {
+  const list = document.createElement("ul");
+  list.className = "reference-bullets";
+  for (const line of lines) list.append(textElement("li", "", line));
+  return list;
+}
+
+function rewardRankState(reward, rank) {
+  if (reward.category === RunBuild.REWARD_CATEGORIES.SHARED_UPGRADE) {
+    return RunBuild.createBuildState({ sharedUpgrades: { [reward.id]: rank } });
+  }
+  return RunBuild.createBuildState({
+    weaponModsByWeaponId: { [reward.weaponId]: { [reward.id]: rank } }
+  });
+}
+
+function rewardProgressionEntry(reward) {
+  const entry = document.createElement("article");
+  entry.className = "reference-entry";
+  entry.append(textElement("h4", "", reward.name), textElement("p", "reference-copy", reward.description));
+  const ranks = document.createElement("dl");
+  ranks.className = "reference-ranks";
+  for (let rank = 1; rank <= reward.maxRank; rank++) {
+    const state = rewardRankState(reward, rank);
+    ranks.append(
+      textElement("dt", "", `RANK ${rank}`),
+      textElement("dd", "", RunBuild.getCurrentRewardEffectLines(state, reward.id).join(" · "))
+    );
+  }
+  entry.append(ranks);
+  return entry;
+}
+
+function renderWeaponDetail(weapon) {
+  const detail = document.getElementById("armoryDetail"), reference = Weapons.WEAPON_REFERENCES[weapon.id];
+  if (!detail || !reference) return;
+  const baseStats = RunBuild.resolveWeaponStats(weapon, RunBuild.createBuildState());
+  detail.textContent = "";
+  detail.append(
+    textElement("p", "reference-eyebrow", `${weapon.attackKind.toUpperCase()} · ${weapon.buildTags.join(" · ")}`),
+    textElement("h2", "", weapon.name),
+    textElement("p", "reference-role", reference.role),
+    textElement("p", "reference-copy", reference.overview),
+    textElement("p", "reference-copy", reference.intendedUse)
+  );
+
+  const stats = document.createElement("dl");
+  stats.className = "reference-stats";
+  for (const field of reference.statFields) {
+    const presentation = WEAPON_STAT_PRESENTATION[field];
+    if (!presentation || !Number.isFinite(baseStats[field])) continue;
+    stats.append(textElement("dt", "", presentation.label), textElement("dd", "", presentation.format(baseStats[field])));
+  }
+  appendReferenceSection(detail, "BASE ATTACK", stats);
+  appendReferenceSection(detail, "HOW IT WORKS", referenceList(reference.mechanics));
+
+  const mods = Object.values(RunBuild.WEAPON_MODS).filter(mod => mod.weaponId === weapon.id);
+  appendReferenceSection(detail, "WEAPON MODS", ...(mods.length
+    ? mods.map(rewardProgressionEntry)
+    : [textElement("p", "reference-empty", "No Weapon-specific Mod is currently defined.")]));
+
+  const evolution = Object.values(RunBuild.WEAPON_EVOLUTIONS).find(item => item.weaponId === weapon.id);
+  if (evolution) {
+    const evolutionEntry = document.createElement("article");
+    evolutionEntry.className = "reference-entry";
+    evolutionEntry.append(
+      textElement("h4", "", evolution.name),
+      textElement("p", "reference-requirements", `REQUIREMENTS: ${formatComboRequirements(evolution)}`),
+      textElement("p", "", evolution.effectLines.join(" · ")),
+      textElement("p", "reference-copy", evolution.description)
+    );
+    appendReferenceSection(detail, "EVOLUTION", evolutionEntry);
+  } else {
+    appendReferenceSection(detail, "EVOLUTION", textElement("p", "reference-empty", "No Weapon-specific Evolution is currently defined."));
+  }
+
+  const shared = Object.values(RunBuild.SHARED_UPGRADES).filter(upgrade =>
+    upgrade.compatibleWeaponIds.includes(weapon.id) && weapon.supportedWeaponUpgrades.includes(upgrade.id));
+  const sharedEntries = shared.map(upgrade => {
+    const entry = rewardProgressionEntry(upgrade);
+    const interaction = reference.sharedInteractions[upgrade.id];
+    if (interaction) entry.append(textElement("p", "reference-interaction", interaction));
+    return entry;
+  });
+  appendReferenceSection(detail, "COMPATIBLE SHARED UPGRADES", ...sharedEntries);
+
+  const combos = Object.values(RunBuild.COMBOS).filter(combo => combo.requirements.some(item => item.weaponId === weapon.id));
+  if (!combos.length) {
+    appendReferenceSection(detail, "COMBOS", textElement("p", "reference-empty", "No Combo is currently defined for this Weapon."));
+    return;
+  }
+  const comboContent = combos.map(combo => {
+    if (!hasDiscoveredCombo(combo.id)) return textElement("p", "reference-combo-hidden", "???");
+    const entry = document.createElement("article");
+    entry.className = "reference-entry";
+    entry.append(
+      textElement("h4", "", combo.name),
+      textElement("p", "reference-requirements", `REQUIREMENTS: ${formatComboRequirements(combo)}`),
+      textElement("p", "reference-copy", combo.description)
+    );
+    return entry;
+  });
+  appendReferenceSection(detail, "COMBOS", ...comboContent);
+}
+function renderEquipment() {
+  const list = document.getElementById("equipmentList"), detail = document.getElementById("equipmentDetail"); if (!list || !detail) return;
+  list.textContent = ""; list.append(textElement("p", "", saveData.unlocks.equipment.length ? `${saveData.unlocks.equipment.length} owned entries` : "No Equipment content is implemented yet.")); detail.textContent = "Armor, Boots, and Core reference entries will appear here.";
+}
+function renderArchive() { const button = document.getElementById("combosButton"); if (button) button.textContent = saveData.unlocks.combos.length ? "COMBOS" : "???"; }
+function renderCombos() {
+  const list = document.getElementById("comboList"), detail = document.getElementById("comboDetail"); if (!list || !detail) return; list.textContent = ""; detail.textContent = "Select a discovered Combo.";
+  for (const combo of Object.values(RunBuild.COMBOS)) list.append(referenceButton(hasDiscoveredCombo(combo.id) ? combo.name : "???", () => {
+    if (!hasDiscoveredCombo(combo.id)) return; detail.textContent = ""; detail.append(textElement("h2", "", combo.name), textElement("p", "", `REQUIREMENTS: ${formatComboRequirements(combo)}`), textElement("p", "", combo.description));
+  }));
+}
+
+playButton.addEventListener("click", () => showView(APP_VIEWS.PREPARATION));
 function renderAudioSetting() {
   const settings = audioManager.getSettings();
   const muted = settings.masterMuted;
@@ -845,14 +1080,27 @@ audioMuteButton.addEventListener("click", () => {
 masterVolume.addEventListener("input", () => audioManager.setSettings({ masterVolume: masterVolume.value }));
 sfxVolume.addEventListener("input", () => audioManager.setSettings({ sfxVolume: sfxVolume.value }));
 renderAudioSetting();
+renderMetaView(APP_VIEWS.HUB);
 document.getElementById("shopButton").addEventListener("click", () => showView(APP_VIEWS.SHOP));
 document.getElementById("armoryButton").addEventListener("click", () => showView(APP_VIEWS.ARMORY));
 document.getElementById("equipmentButton").addEventListener("click", () => showView(APP_VIEWS.EQUIPMENT));
+document.getElementById("archiveButton").addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
+document.getElementById("deployablesButton").addEventListener("click", () => showView(APP_VIEWS.DEPLOYABLES));
 enemyCodexButton.addEventListener("click", () => showView(APP_VIEWS.CODEX));
+document.getElementById("combosButton").addEventListener("click", () => {
+  if (saveData.unlocks.combos.length) showView(APP_VIEWS.COMBOS);
+});
 document.getElementById("shopBackButton").addEventListener("click", requestHub);
 document.getElementById("armoryBackButton").addEventListener("click", requestHub);
 document.getElementById("equipmentBackButton").addEventListener("click", requestHub);
-codexBackButton.addEventListener("click", requestHub);
+document.getElementById("preparationBackButton").addEventListener("click", requestHub);
+document.getElementById("archiveBackButton").addEventListener("click", requestHub);
+document.getElementById("combosBackButton").addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
+document.getElementById("deployablesBackButton").addEventListener("click", requestHub);
+document.getElementById("deployButton").addEventListener("click", deployPreparation);
+preparationSlotA?.addEventListener("change", event => updatePreparationSlot(0, event.target.value));
+preparationSlotB?.addEventListener("change", event => updatePreparationSlot(1, event.target.value));
+codexBackButton.addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
 backToHubButton.addEventListener("click", () => {
   closePause();
   requestHub();
@@ -874,15 +1122,14 @@ if (playtestWaveComingButton) {
     handleLogicalWaveComplete(ContinuousEncounter.computeFill(enemies, viewport, pendingSpawnArea()));
   });
 }
-if (playtestWeaponSelector) {
-  playtestWeaponSelector.hidden = !isPlaytestMode;
-  playtestWeaponSelector.addEventListener("change", event => {
-    if (!event.target?.matches?.("input[data-weapon-id]")) return;
-    const checked = [...playtestWeaponSelector.querySelectorAll("input[data-weapon-id]:checked")];
-    if (checked.length > 2) event.target.checked = false;
-    if (!playtestWeaponSelector.querySelector("input[data-weapon-id]:checked")) event.target.checked = true;
-  });
-}
+const playtestMetaTools = document.getElementById("playtestMetaTools");
+if (playtestMetaTools) playtestMetaTools.hidden = !isPlaytestMode;
+document.getElementById("testPointsButton")?.addEventListener("click", () => {
+  if (!isPlaytestMode) return;
+  saveData.progression.points += 500; saveGame();
+  const status = document.getElementById("testPointsStatus"); if (status) status.textContent = "+500 Points added";
+  renderMetaView(APP_VIEWS.HUB);
+});
 
 function resizeCanvasDisplay() {
   const bounds = arenaRegion?.getBoundingClientRect?.();
@@ -1289,7 +1536,7 @@ document.addEventListener("keyup", (event) => {
 
 function resetGame() {
   clearPendingLauncherEffects();
-  configureWeaponLoadout(selectedPlaytestWeaponIds());
+  configureWeaponLoadout(preparationLoadout);
   battlefieldRuntime = null;
   initializeBattlefield(activeStages[0], true);
   player.speed = playerStats.speed;
@@ -2362,6 +2609,10 @@ function chooseUpgrade(key) {
   player.maxHp = playerStats.maxHp;
   player.hp = Math.min(player.maxHp, result.playerHp ?? player.hp);
   if (result.discoveries.length) {
+    for (const combo of result.discoveries) {
+      if (!saveData.unlocks.combos.includes(combo.id)) saveData.unlocks.combos.push(combo.id);
+    }
+    saveGame();
     comboNotificationTimer = 2.6;
     comboNotification.textContent = `COMBO DISCOVERED — ${result.discoveries[0].name.toUpperCase()}`;
     comboNotification.hidden = false;
