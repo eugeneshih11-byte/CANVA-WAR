@@ -12,6 +12,9 @@ const weaponsSource = fs.readFileSync(path.join(__dirname, "..", "weapons.js"), 
 const buildSource = fs.readFileSync(path.join(__dirname, "..", "build.js"), "utf8");
 const equipmentSource = fs.readFileSync(path.join(__dirname, "..", "equipment.js"), "utf8");
 const discoverySource = fs.readFileSync(path.join(__dirname, "..", "enemy-discovery.js"), "utf8");
+const telemetrySource = fs.readFileSync(path.join(__dirname, "..", "telemetry.js"), "utf8");
+const rosterPlannerSource = fs.readFileSync(path.join(__dirname, "..", "roster-planner.js"), "utf8");
+const rosterIntegrationSource = fs.readFileSync(path.join(__dirname, "..", "roster-integration.js"), "utf8");
 const layoutPath = path.join(__dirname, "..", "layout.js");
 const layoutSource = fs.existsSync(layoutPath) ? fs.readFileSync(layoutPath, "utf8") : "";
 const indexSource = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
@@ -39,7 +42,18 @@ globalThis.__gameTest = {
   audioManager,
   resetGame,
   startGameplay, showView, requestHub,
-  startWave, startBossEncounter, completeBossEncounter, updateLevel, openAbandon, closeAbandon, abandonRun,
+  renderStageRewardPreview, openStageRewardPreview, closeStageRewardPreview,
+  getActiveElement() { return document.activeElement; },
+  getPlaytestTelemetry() { return playtestTelemetry; },
+  getUpgradeRngState() { return upgradeRng?.getState?.() ?? null; },
+  getAttemptRosterPlan() { return attemptRosterPlan; },
+  getRosterPlanningFailure() { return rosterPlanningFailure; },
+  getActiveStages() { return activeStages; },
+  isMultiStagePlaytest,
+  getWaveEligibleEnemyTypes,
+  setRosterPlanGenerator(generator) { generateAttemptRosterPlan = generator; },
+  startWave, enterStage, clearStageRuntimeForTransition, startBossEncounter, completeBossEncounter,
+  updateLevel, openAbandon, closeAbandon, abandonRun,
   openPause, closePause, updateVictoryPresentation,
   handleLogicalWaveComplete, updateContinuousEncounter,
   updateBullets, positionEnemyForSpawn, isValidSpawnPosition, tryMoveEnemy,
@@ -189,6 +203,7 @@ globalThis.__gameTest = {
     if ("previousXpRequirement" in values) previousXpRequirement = values.previousXpRequirement;
     if ("xpToNextLevel" in values) xpToNextLevel = values.xpToNextLevel;
     if ("runPhase" in values) runPhase = values.runPhase;
+    if ("stageIndex" in values) stageIndex = values.stageIndex;
     if ("intermissionTimer" in values) intermissionTimer = values.intermissionTimer;
     if ("stageRuntime" in values) stageRuntime = values.stageRuntime;
     if ("currentWave" in values) currentWave = values.currentWave;
@@ -209,7 +224,7 @@ function loadGame(initialStorage = {}, options = {}) {
       id,
       tagName: "DIV",
       _textContent: "",
-      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView", "resultsView", "lastRunCard"].includes(id),
+      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView", "resultsView", "stageRewardPreviewView", "lastRunCard"].includes(id),
       children: [],
       dataset: {},
       attributes: {},
@@ -299,6 +314,9 @@ function loadGame(initialStorage = {}, options = {}) {
   const elements = {
     gameCanvas: canvas,
     hubView: createElement("hubView"),
+    stageRewardPreviewView: createElement("stageRewardPreviewView"),
+    stageRewardPreviewButton: createElement("stageRewardPreviewButton"),
+    stageRewardPreviewClose: createElement("stageRewardPreviewClose"),
     resultsView: createElement("resultsView"),
     shopView: createElement("shopView"),
     armoryView: createElement("armoryView"),
@@ -417,6 +435,7 @@ function loadGame(initialStorage = {}, options = {}) {
   elements.comboNotification.hidden = true;
   elements.playtestBuildDemoButton.hidden = true;
   elements.playtestWaveComingButton.hidden = true;
+  elements.stageRewardPreviewView.hidden = true;
   elements.intermissionBanner.hidden = true;
   elements.enemyIntroduction.hidden = true;
   const resizeObservers = [];
@@ -480,6 +499,8 @@ function loadGame(initialStorage = {}, options = {}) {
   vm.runInContext(battlefieldsSource, context, { filename: "battlefields.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "encounters.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "continuous-encounter.js"), "utf8"), context);
+  vm.runInContext(rosterPlannerSource, context, { filename: "roster-planner.js" });
+  vm.runInContext(rosterIntegrationSource, context, { filename: "roster-integration.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "behaviors.js"), "utf8"), context);
   vm.runInContext(weaponsSource, context, { filename: "weapons.js" });
   vm.runInContext(buildSource, context, { filename: "build.js" });
@@ -487,6 +508,7 @@ function loadGame(initialStorage = {}, options = {}) {
   if (layoutSource) vm.runInContext(layoutSource, context, { filename: "layout.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "audio.js"), "utf8"), context);
   vm.runInContext(discoverySource, context, { filename: "enemy-discovery.js" });
+  vm.runInContext(telemetrySource, context, { filename: "telemetry.js" });
   vm.runInContext(gameSource + testHook, context, { filename: gamePath });
   context.__gameTest.triggerResize = () => resizeObservers.forEach(observer =>
     observer.callback([{ target: observer.target, contentRect: observer.target?.getBoundingClientRect?.() }]));
@@ -503,6 +525,25 @@ function startGame(game, { discoverAll = true } = {}) {
     else break;
   }
   if (discoverAll) Object.keys(game.encounters.ENEMIES).forEach(type => game.enemyDiscovery.discover(type));
+}
+
+function clearTechnicalBoss(game) {
+  game.startBossEncounter();
+  game.getState().boss.hp = 0;
+  game.completeBossEncounter();
+  assert.equal(game.getState().runPhase, "BOSS_CLEAR");
+  game.update(0);
+  assert.equal(game.getState().runPhase, "STAGE_CLEAR");
+}
+
+function enterTechnicalStageTwo(game) {
+  clearTechnicalBoss(game);
+  game.update(game.encounters.CONFIG.stageClear);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  game.update(0);
+  assert.equal(game.getState().runPhase, "NEXT_STAGE_ENTER");
+  game.update(0);
+  assert.equal(game.getState().stageIndex, 1);
 }
 
 function makeBoss(overrides = {}) {
@@ -947,7 +988,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260925-ui-4a-results"/);
+  assert.match(indexSource, /href="style\.css\?v=20260925-ui-4b-template"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
@@ -972,10 +1013,10 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260925-ui-4a-results";
+  const scriptVersion = "20260925-ui-4b-template";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
-  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
+  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "roster-planner.js", "roster-integration.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
     "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js", "game.js"]
     .map(source => `${source}?v=${scriptVersion}`));
 }
@@ -2183,6 +2224,7 @@ test("Victory settles once before a bounded delta-time presentation and returns 
   assert.ok(settlement);
   assert.equal(points, settlement.points);
   assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.elements.stageRewardPreviewView.hidden, true);
   assert.equal(game.elements.resultsScore.textContent, "1,000");
   assert.equal(game.elements.resultsPoints.textContent, `+${settlement.points}`);
 
@@ -2403,6 +2445,7 @@ test("ENTERING and RETURNING enemies cannot initiate attacks while fully offscre
 test("lethal Enemy hazard cleanup cannot invalidate the active hazard iteration", () => {
   const game = loadGame(); startGame(game);
   game.player.hp = 1;
+  game.enemies.push(makeBehaviorEnemy(game, "gunner", 99, { x: 500, y: 300 }));
   game.hazards.push(...[1, 2].map(id => ({ id, kind: "enemy-projectile", phase: "ACTIVE",
     x: game.player.x, y: game.player.y, width: 10, height: 10,
     directionX: 0, directionY: 0, speed: 0, damage: 1, remaining: 1 })));
@@ -4009,6 +4052,65 @@ test("Preparation is the only pre-Run loadout authority and Shop uses real owner
   assert.deepEqual(Array.from(playtest.weaponSlots, slot => slot.weaponId), ["scatter"]);
 });
 
+test("Stage Reward shell is empty by default and accepts only presentation card data", () => {
+  const game = loadGame({}, { search: "?playtest=1" });
+  game.renderStageRewardPreview();
+  assert.equal(game.elements.stageRewardPreviewContext.textContent, "STAGE CONTEXT UNCONFIGURED");
+  assert.match(game.elements.stageRewardPreviewCards.textContent, /UNCONFIGURED TEMPLATE/);
+  assert.equal(game.elements.stageRewardPreviewCards.children.length, 1);
+
+  const cards = [1, 2, 3, 4].map(index => ({ title: `Synthetic card ${index}`,
+    description: `Layout text ${index}`, visualLabel: "UI-ONLY SAMPLE" }));
+  for (const count of [1, 2, 4]) {
+    game.renderStageRewardPreview({ stageLabel: "Synthetic context", description: "Layout check only",
+      cards: cards.slice(0, count) });
+    assert.equal(game.elements.stageRewardPreviewCards.children.length, count);
+    assert.equal(game.elements.stageRewardPreviewCards.children[0].tagName, "ARTICLE");
+    assert.equal(game.elements.stageRewardPreviewCards.children.at(-1).textContent,
+      `UI-ONLY SAMPLESynthetic card ${count}Layout text ${count}`);
+  }
+  assert.equal(game.getCurrentView(), "hub");
+  assert.equal(game.storage.has("canva-war-save"), false);
+});
+
+test("Stage Reward preview opens only from playtest Hub, closes with focus restored, and changes no game state", () => {
+  const production = loadGame();
+  assert.equal(production.elements.stageRewardPreviewButton.hidden, true);
+  assert.equal(production.showView("stageRewardPreview"), false);
+  production.listeners["stageRewardPreviewButton:click"]();
+  assert.equal(production.getCurrentView(), "hub");
+
+  let randomCalls = 0;
+  const game = loadGame({}, { search: "?playtest=1", random: () => { randomCalls++; return 0.25; } });
+  const saveBefore = JSON.stringify(game.getSaveData());
+  const storageBefore = JSON.stringify([...game.storage]);
+  const phaseBefore = game.getState().runPhase;
+  const scoreBefore = game.getState().score;
+  const settlementBefore = game.getRunSettlementState();
+  const randomBefore = randomCalls;
+  assert.equal(game.getPlaytestTelemetry(), null);
+  assert.equal(game.elements.stageRewardPreviewButton.hidden, false);
+  game.listeners["stageRewardPreviewButton:click"]();
+  assert.equal(game.getCurrentView(), "stageRewardPreview");
+  assert.equal(game.elements.hubView.hidden, true);
+  assert.equal(game.elements.stageRewardPreviewView.hidden, false);
+  assert.equal(game.getActiveElement(), game.elements.stageRewardPreviewTitle);
+  assert.equal(game.showView("stageRewardPreview"), false);
+  game.update(30);
+  game.listeners["stageRewardPreviewClose:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+  assert.equal(game.elements.stageRewardPreviewView.hidden, true);
+  assert.equal(game.getActiveElement(), game.elements.stageRewardPreviewButton);
+  assert.equal(JSON.stringify(game.getSaveData()), saveBefore);
+  assert.equal(JSON.stringify([...game.storage]), storageBefore);
+  assert.equal(game.getState().runPhase, phaseBefore);
+  assert.equal(game.getState().score, scoreBefore);
+  assert.equal(game.getRunSettlementState(), settlementBefore);
+  assert.equal(game.getLastSettlement(), null);
+  assert.equal(game.getPlaytestTelemetry(), null);
+  assert.equal(randomCalls, randomBefore);
+});
+
 test("visible meta navigation and real clicks preserve one Shop purchase through Armory and Preparation", () => {
   const game = loadGame({}, { search: "?playtest=1" });
   assert.equal(game.elements.hubPoints.textContent, "0");
@@ -4149,6 +4251,346 @@ test("normal mode cannot use test Points or provisional Shop purchasing", () => 
   assert.equal(game.elements.shopWeaponList.textContent.includes("LOCKED"), true);
 });
 
+test("experimental roster planning requires both flags and leaves ordinary eligibility unchanged", () => {
+  for (const search of ["", "?playtest=1", "?rosterPlan=1"]) {
+    const game = loadGame({}, { search: `${search}${search ? "&" : "?"}battlefieldSeed=785540978` });
+    startGame(game);
+    assert.equal(game.getAttemptRosterPlan(), null);
+    assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+      Array.from(game.encounters.STAGES[0].continuousEligibility[0]));
+  }
+  const experimental = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&battlefieldSeed=785540978"
+  });
+  startGame(experimental);
+  assert.ok(experimental.getAttemptRosterPlan());
+  assert.notDeepEqual(Array.from(experimental.getState().currentWave.eligibleEnemyTypes),
+    Array.from(experimental.encounters.STAGES[0].continuousEligibility[0]));
+});
+
+test("fixed Attempt seed reproduces the roster plan without consuming gameplay RNG streams", () => {
+  const search = "?playtest=1&rosterPlan=1&battlefieldSeed=785540978";
+  const first = loadGame({}, { search }); startGame(first);
+  const firstPlan = JSON.parse(JSON.stringify(first.getAttemptRosterPlan()));
+  const firstBattlefield = JSON.stringify(first.getBattlefieldRuntime().definition);
+  const firstRewardState = first.getUpgradeRngState();
+  first.resetGame();
+  assert.deepEqual(JSON.parse(JSON.stringify(first.getAttemptRosterPlan())), firstPlan);
+
+  const ordinary = loadGame({}, { search: "?playtest=1&battlefieldSeed=785540978" }); startGame(ordinary);
+  assert.equal(JSON.stringify(ordinary.getBattlefieldRuntime().definition), firstBattlefield);
+  assert.equal(firstRewardState, ordinary.getUpgradeRngState());
+  assert.equal(first.getState().encounterController.typeRng(), ordinary.getState().encounterController.typeRng());
+  assert.equal(first.getState().encounterController.positionRng(), ordinary.getState().encounterController.positionRng());
+  assert.equal(first.getState().encounterController.comingRng(), ordinary.getState().encounterController.comingRng());
+});
+
+test("experimental Continuous Encounter spawns stay inside every planned Wave pool", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&battlefieldSeed=785540978"
+  });
+  startGame(game);
+  const observed = [];
+  for (let waveIndex = 0; waveIndex < 5; waveIndex++) {
+    game.enemies.length = 0;
+    for (let frame = 0; frame < 240; frame++) game.updateContinuousEncounter(0.1);
+    const waveId = game.getState().currentWave.id;
+    const types = [...new Set(game.enemies.filter(enemy => enemy.waveId === waveId).map(enemy => enemy.type))];
+    const eligible = Array.from(game.getState().currentWave.eligibleEnemyTypes);
+    assert.ok(types.length > 0, `Wave ${waveIndex + 1} should spawn`);
+    assert.ok(types.every(type => eligible.includes(type)), `Wave ${waveIndex + 1}`);
+    observed.push(types.sort());
+    if (waveIndex < 4) game.handleLogicalWaveComplete({ projectedFill: 0 });
+  }
+  assert.equal(observed.length, 5);
+});
+
+test("planned eligibility drives Wave introductions and additive telemetry", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&battlefieldSeed=785540978"
+  });
+  game.listeners["playButton:click"]();
+  game.listeners["deployButton:click"]();
+  const plan = game.getAttemptRosterPlan();
+  const waveOne = Array.from(plan.stageOne.waveEligibility[0]);
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes), waveOne);
+  let report = game.getPlaytestTelemetry().getCurrentRun();
+  assert.equal(report.rosterPlan.enabled, true);
+  assert.equal(report.rosterPlan.planId, plan.planId);
+  assert.deepEqual(Array.from(report.rosterPlan.stageRoster), Array.from(plan.stageOne.roster));
+  assert.deepEqual(Array.from(report.encounters[0].eligibleEnemyTypes), waveOne);
+  assert.deepEqual(Array.from(report.encounters[0].rosterPlan.plannedEligibleEnemyIds), waveOne);
+
+  game.update(0);
+  assert.ok(waveOne.includes(game.getState().currentEnemyIntroduction.type));
+  while (["INTRODUCTION_PENDING", "INTRODUCTION_ACTIVE"].includes(game.getState().runPhase)) {
+    if (game.getState().runPhase === "INTRODUCTION_PENDING") game.update(0);
+    else game.dismissEnemyIntroduction();
+  }
+  game.startWave(3);
+  const waveFour = Array.from(plan.stageOne.waveEligibility[3]);
+  const newlyUnlocked = waveFour.filter(type => !plan.stageOne.waveEligibility[2].includes(type));
+  report = game.getPlaytestTelemetry().getCurrentRun();
+  const current = report.encounters.at(-1);
+  assert.deepEqual(Array.from(current.eligibleEnemyTypes), waveFour);
+  assert.deepEqual(Array.from(current.newlyUnlockedTypes), newlyUnlocked);
+  assert.equal(game.getState().runPhase, "INTRODUCTION_PENDING");
+  game.update(0);
+  assert.equal(game.getState().currentEnemyIntroduction.type, newlyUnlocked[0]);
+});
+
+test("an invalid experimental configuration blocks the Attempt and records the failure", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&battlefieldSeed=785540978"
+  });
+  game.setRosterPlanGenerator(() => {
+    const error = new Error("fixture cannot reach the Fill floor");
+    error.code = "INSUFFICIENT_FILL_CAPACITY";
+    error.details = { waveIndex: 0 };
+    throw error;
+  });
+  assert.equal(game.startGameplay(), false);
+  assert.equal(game.getState().isGameStarted, false);
+  assert.equal(game.getAttemptRosterPlan(), null);
+  assert.equal(game.getRosterPlanningFailure().code, "INSUFFICIENT_FILL_CAPACITY");
+  assert.match(game.elements.preparationFeedback.textContent, /Roster Plan error/);
+  const report = game.getPlaytestTelemetry().getSessionReport();
+  assert.equal(report.runs.length, 0);
+  assert.equal(report.rosterPlanningFailures[0].code, "INSUFFICIENT_FILL_CAPACITY");
+});
+
+test("multi-Stage technical mode is separately gated and keeps roster-only mode single-Stage", () => {
+  const rosterOnly = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&battlefieldSeed=785540978"
+  });
+  startGame(rosterOnly);
+  assert.equal(rosterOnly.isMultiStagePlaytest, false);
+  assert.equal(rosterOnly.getActiveStages().length, 1);
+
+  for (const search of ["?playtest=1&multiStage=1", "?rosterPlan=1&multiStage=1",
+      "?playtest=1&rosterPlan=1&multiStage=0"]) {
+    const game = loadGame({}, { search: `${search}&battlefieldSeed=785540978` });
+    startGame(game);
+    assert.equal(game.isMultiStagePlaytest, false);
+    assert.equal(game.getActiveStages().length, 1);
+  }
+
+  const multiStage = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978"
+  });
+  startGame(multiStage);
+  assert.equal(multiStage.isMultiStagePlaytest, true);
+  assert.equal(multiStage.getActiveStages().length, 2);
+  assert.equal(multiStage.getActiveStages()[1].technicalOnly, true);
+});
+
+test("one immutable Attempt plan survives Stage transition and a new Attempt plans once again", () => {
+  const Integration = require("../roster-integration.js");
+  let plannerCalls = 0;
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978"
+  });
+  game.setRosterPlanGenerator(options => {
+    plannerCalls++;
+    return Integration.createAttemptPlan(options);
+  });
+  startGame(game);
+  const firstPlan = game.getAttemptRosterPlan();
+  const firstSnapshot = JSON.stringify(firstPlan);
+  const rewardRngBeforeTransition = game.getUpgradeRngState();
+  assert.equal(plannerCalls, 1);
+  assert.equal(Object.isFrozen(firstPlan), true);
+  enterTechnicalStageTwo(game);
+  assert.equal(plannerCalls, 1);
+  assert.equal(game.getAttemptRosterPlan(), firstPlan);
+  assert.equal(JSON.stringify(game.getAttemptRosterPlan()), firstSnapshot);
+  assert.equal(game.getUpgradeRngState(), rewardRngBeforeTransition);
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+    Array.from(firstPlan.stages[1].waveEligibility[0]));
+
+  game.resetGame();
+  assert.equal(plannerCalls, 2);
+  assert.notEqual(game.getAttemptRosterPlan(), firstPlan);
+  assert.equal(JSON.stringify(game.getAttemptRosterPlan()), firstSnapshot);
+});
+
+test("Stage transition preserves Run-owned state, freezes timers, and removes Stage-owned entities", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978"
+  });
+  startGame(game);
+  game.configureWeaponLoadout(["scatter", "piercer"]);
+  game.activateWeaponSlot(1);
+  game.setBuildState({ sharedUpgrades: { "heavy-shot": 2 },
+    weaponModsByWeaponId: { scatter: { "wide-pattern": 1 } },
+    weaponEvolutionByWeaponId: { scatter: "saturation-volley" }, passives: { "swift-feet": 1 },
+    discoveredCombos: ["crossfire"] });
+  game.setEquipment({ armor: "counter-plate", boots: "kinetic-boots", core: "relay-core" });
+  Object.assign(game.equipmentRuntime.counter, { ready: true, remaining: 1.75 });
+  Object.assign(game.equipmentRuntime.kinetic, { charge: 210, ready: false, noFireRemaining: 0.45 });
+  Object.assign(game.equipmentRuntime.relay, { sourceSlot: 0, remaining: 0.8, readyForSlot: 1 });
+  game.player.maxHp = 10;
+  game.player.hp = 3.7;
+  game.setState({ level: 6, xp: 4 });
+  game.settlement.awardScore(game.getRunSettlementState(), "enemyKill", 321);
+  game.setState({ score: 321 });
+
+  const plan = game.getAttemptRosterPlan();
+  const buildBefore = JSON.stringify(game.buildState);
+  const equipmentBefore = JSON.stringify(game.equipmentRuntime);
+  const battlefieldBefore = game.getBattlefieldRuntime();
+  clearTechnicalBoss(game);
+
+  game.weaponSlots[0].runtime.timeUntilNextShot = 0.7;
+  game.weaponSlots[1].runtime.timeUntilNextShot = 1.1;
+  const cooldownsBefore = game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot);
+
+  game.enemies.push(makeBehaviorEnemy(game, "normal", 99));
+  game.bullets.push(makeBullet());
+  game.hazards.push({ id: 99, kind: "trap", phase: "ACTIVE", remaining: 5 });
+  game.weaponEffects.push({ kind: "old-stage-effect" });
+  game.pendingLauncherEffects.push({ kind: "siege-bloom", delayRemaining: 1 });
+  game.update(50);
+  game.update(50);
+  assert.equal(game.getState().runPhase, "NEXT_STAGE_ENTER");
+  assert.deepEqual(game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot), cooldownsBefore);
+  assert.equal(JSON.stringify(game.equipmentRuntime), equipmentBefore);
+  game.update(50);
+
+  assert.equal(game.getState().stageIndex, 1);
+  assert.equal(game.player.hp, 3.7);
+  assert.equal(game.player.maxHp, 10);
+  assert.equal(game.getState().level, 6);
+  assert.equal(game.getState().xp, 4);
+  assert.deepEqual(Array.from(game.weaponSlots, slot => slot.weaponId), ["scatter", "piercer"]);
+  assert.equal(game.activeWeaponSlotIndex, 1);
+  assert.equal(JSON.stringify(game.buildState), buildBefore);
+  assert.equal(JSON.stringify(game.equipmentRuntime), equipmentBefore);
+  assert.deepEqual(game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot), cooldownsBefore);
+  assert.equal(game.getState().score, 321);
+  assert.equal(game.getAttemptRosterPlan(), plan);
+  assert.equal(game.enemies.length, 0);
+  assert.equal(game.bullets.length, 0);
+  assert.equal(game.hazards.length, 0);
+  assert.equal(game.weaponEffects.length, 0);
+  assert.equal(game.pendingLauncherEffects.length, 0);
+  assert.notEqual(game.getBattlefieldRuntime(), battlefieldBefore);
+  assert.equal(game.getBattlefieldRuntime().seed, 1828864364);
+  assert.equal(game.getState().boss, null);
+  assert.equal(game.getState().bossRuntime, null);
+  assert.equal(game.getState().stageRuntime.waveIndex, 0);
+});
+
+test("Stage 2 Continuous Encounter spawns stay within the original plan's Stage 2 Wave pools", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978"
+  });
+  startGame(game);
+  const plan = game.getAttemptRosterPlan();
+  enterTechnicalStageTwo(game);
+  const stageTwo = plan.stages[1];
+  assert.ok(stageTwo.roster.every(type => plan.runRoster.includes(type)));
+
+  for (let waveIndex = 0; waveIndex < 5; waveIndex++) {
+    game.enemies.length = 0;
+    for (let frame = 0; frame < 240; frame++) game.updateContinuousEncounter(0.1);
+    const waveId = game.getState().currentWave.id;
+    const observed = [...new Set(game.enemies.filter(enemy => enemy.waveId === waveId)
+      .map(enemy => enemy.type))];
+    const eligible = stageTwo.waveEligibility[waveIndex];
+    assert.ok(observed.length > 0, `Stage 2 Wave ${waveIndex + 1} should spawn`);
+    assert.ok(observed.every(type => eligible.includes(type)), `Stage 2 Wave ${waveIndex + 1}`);
+    assert.ok(eligible.every(type => stageTwo.roster.includes(type)));
+    if (waveIndex < 4) game.handleLogicalWaveComplete({ projectedFill: 0 });
+  }
+});
+
+test("technical Stage checkpoints, Death, Abandon, and final Victory preserve settlement authority", () => {
+  const search = "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978";
+
+  const abandoned = loadGame({}, { search });
+  startGame(abandoned);
+  abandoned.setAwards(type => ({ type, clearScoreType: type === "boss" ? "bossKill" : "waveClear",
+    clearScore: type === "boss" ? 400 : 0, performanceBonuses: [] }));
+  enterTechnicalStageTwo(abandoned);
+  const stageOneCheckpoint = JSON.parse(JSON.stringify(
+    abandoned.getRunSettlementState().securedCheckpoint));
+  assert.equal(stageOneCheckpoint.score, 400);
+  assert.equal(stageOneCheckpoint.progress.completedStages, 1);
+  assert.equal(abandoned.getState().isVictory, false);
+  abandoned.settlement.awardScore(abandoned.getRunSettlementState(), "enemyKill", 900);
+  abandoned.setState({ score: 1300 });
+  abandoned.openAbandon();
+  abandoned.abandonRun();
+  assert.equal(abandoned.getLastRunSummary().score, stageOneCheckpoint.score);
+
+  const dead = loadGame({}, { search });
+  startGame(dead);
+  dead.setAwards(type => ({ type, clearScoreType: type === "boss" ? "bossKill" : "waveClear",
+    clearScore: type === "boss" ? 400 : 0, performanceBonuses: [] }));
+  enterTechnicalStageTwo(dead);
+  dead.settlement.awardScore(dead.getRunSettlementState(), "enemyKill", 900);
+  dead.setState({ score: 1300 });
+  dead.takeDamage(dead.player.hp, "normal");
+  assert.equal(dead.getLastRunSummary().score, 1300);
+  assert.equal(dead.getLastRunSummary().endReason, "death");
+
+  const victory = loadGame({}, { search });
+  startGame(victory);
+  victory.setAwards(type => ({ type, clearScoreType: type === "boss" ? "bossKill" : "waveClear",
+    clearScore: type === "boss" ? 400 : 0, performanceBonuses: [] }));
+  enterTechnicalStageTwo(victory);
+  const runsBefore = victory.getSaveData().statistics.totalRuns;
+  clearTechnicalBoss(victory);
+  victory.update(victory.encounters.CONFIG.stageClear);
+  assert.equal(victory.getState().runPhase, "STAGE_REWARD");
+  victory.update(0);
+  assert.equal(victory.getState().isVictory, true);
+  assert.equal(victory.getLastRunSummary().outcome, "TEST VICTORY");
+  assert.equal(victory.getLastRunSummary().technicalValidation, true);
+  assert.equal(Object.isFrozen(victory.getLastSettlement()), true);
+  assert.equal(Object.isFrozen(victory.getLastSettlement().finalProgress), true);
+  assert.deepEqual(Array.from(victory.getSaveData().progression.defeatedBosses), []);
+  assert.equal(victory.getSaveData().progression.highestStage, 1);
+  const points = victory.getSaveData().progression.points;
+  const settlement = victory.getLastSettlement();
+  const stored = JSON.parse(victory.storage.get("canva-war-save"));
+  assert.equal("rosterPlan" in stored, false);
+  assert.equal("stageRuntime" in stored, false);
+  victory.update(6);
+  assert.equal(victory.getCurrentView(), "hub");
+  assert.equal(victory.getSaveData().progression.points, points);
+  assert.equal(victory.getSaveData().statistics.totalRuns, runsBefore);
+  assert.equal(victory.settleRun(victory.settlement.RUN_END_REASONS.VICTORY), settlement);
+  assert.equal(victory.getSaveData().progression.points, points);
+
+  const report = victory.getPlaytestTelemetry().getSessionReport();
+  assert.equal(report.runs.length, 1);
+  assert.equal(new Set(report.runs[0].encounters.map(encounter => encounter.stageId)).size, 2);
+  assert.deepEqual(Array.from(report.runs[0].stageEvents, event => event.event), [
+    "stage-start", "boss-clear", "checkpoint-secured", "stage-clear", "stage-reward-hook",
+    "stage-transition", "stage-start", "boss-clear", "checkpoint-secured", "stage-clear",
+    "stage-reward-hook", "run-outcome"
+  ]);
+  assert.equal(report.runs[0].endReason, "victory");
+  assert.equal(report.runs[0].rosterPlan.planId.startsWith("run-1-two-stage-technical-v1-"), true);
+
+  const continued = loadGame({}, { search });
+  startGame(continued);
+  enterTechnicalStageTwo(continued);
+  clearTechnicalBoss(continued);
+  continued.update(continued.encounters.CONFIG.stageClear);
+  continued.update(0);
+  const continuedSettlement = continued.getLastSettlement();
+  const continuedSave = continued.storage.get("canva-war-save");
+  assert.equal(continued.elements.resultsReturnButton.textContent, "CONTINUE");
+  continued.listeners["resultsReturnButton:click"]();
+  assert.equal(continued.getCurrentView(), "hub");
+  assert.equal(continued.storage.get("canva-war-save"), continuedSave);
+  assert.equal(continued.settleRun(continued.settlement.RUN_END_REASONS.VICTORY), continuedSettlement);
+  assert.equal(continued.storage.get("canva-war-save"), continuedSave);
+});
+
 test("playtest-only Build demo deterministically exercises Evolution then Combo discovery", () => {
   const production = loadGame();
   assert.equal(production.elements.playtestBuildDemoButton.hidden, true);
@@ -4188,6 +4630,23 @@ test("playtest-only Wave Coming demo uses the real non-modal transition", () => 
   assert.equal(game.getState().encounterController.phase, "WAVE_COMING");
   assert.equal(game.keys.d, true);
   assert.equal(game.weaponRuntime.attackHeld, true);
+
+  game.startWave(4);
+  game.listeners["playtestWaveComingButton:click"]();
+  assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
+
+  const technical = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&battlefieldSeed=785540978"
+  });
+  startGame(technical);
+  technical.startWave(4);
+  technical.listeners["playtestWaveComingButton:click"]();
+  assert.equal(technical.getState().runPhase, "INTERMISSION");
+  technical.startBossEncounter();
+  technical.listeners["playtestWaveComingButton:click"]();
+  assert.equal(technical.getState().runPhase, "BOSS_CLEAR");
+  assert.equal(technical.getRunSettlementState().progress.completedBossEncounters, 1);
+  assert.equal(technical.getState().isVictory, false);
 });
 
 test("enemy discovery persists across restart and reload and Codex never creates Run state", () => {

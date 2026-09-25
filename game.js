@@ -18,6 +18,9 @@ const audioMuteButton = document.getElementById("audioMuteButton");
 const masterVolume = document.getElementById("masterVolume");
 const sfxVolume = document.getElementById("sfxVolume");
 const hubView = document.getElementById("hubView");
+const stageRewardPreviewView = document.getElementById("stageRewardPreviewView");
+const stageRewardPreviewButton = document.getElementById("stageRewardPreviewButton");
+const stageRewardPreviewClose = document.getElementById("stageRewardPreviewClose");
 const resultsView = document.getElementById("resultsView");
 const resultsReturnButton = document.getElementById("resultsReturnButton");
 const shopView = document.getElementById("shopView");
@@ -73,6 +76,7 @@ const playtestBuildDemoButton = document.getElementById("playtestBuildDemoButton
 const playtestWaveComingButton = document.getElementById("playtestWaveComingButton");
 const APP_VIEWS = Object.freeze({
   HUB: "hub",
+  STAGE_REWARD_PREVIEW: "stageRewardPreview",
   RESULTS: "results",
   SHOP: "shop",
   ARMORY: "armory",
@@ -86,6 +90,7 @@ const APP_VIEWS = Object.freeze({
 });
 const appViews = Object.freeze({
   [APP_VIEWS.HUB]: hubView,
+  [APP_VIEWS.STAGE_REWARD_PREVIEW]: stageRewardPreviewView,
   [APP_VIEWS.RESULTS]: resultsView,
   [APP_VIEWS.SHOP]: shopView,
   [APP_VIEWS.ARMORY]: armoryView,
@@ -98,15 +103,29 @@ const appViews = Object.freeze({
   [APP_VIEWS.GAME]: gameView
 });
 let currentView = APP_VIEWS.HUB;
-const { RUN_END_REASONS, SCORE_TYPES, createRunSettlementState, awardScore, selectSettlementState, calculateSettlement } = RunSettlement;
-const activeStages = Encounters.getStagesForSearch(globalThis.location?.search || "");
+const { RUN_END_REASONS, SCORE_TYPES, createRunSettlementState, awardScore,
+  secureSettlementCheckpoint, selectSettlementState, calculateSettlement } = RunSettlement;
+const locationSearch = globalThis.location?.search || "";
+const isPlaytestMode = new URLSearchParams(locationSearch).get("playtest") === "1";
+const isRosterPlanPlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isEnabled(locationSearch);
+const isMultiStagePlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isMultiStageEnabled(locationSearch);
+const configuredStages = Encounters.getStagesForSearch(locationSearch);
+const activeStages = isMultiStagePlaytest
+  ? RosterIntegration.createTechnicalStages(configuredStages[0]) : configuredStages;
 
 const saveStorageKey = "canva-war-save";
 let saveData = loadSave();
 const audioManager = CanvaWarAudio.createAudioManager();
 const enemyDiscovery = EnemyDiscovery.createStore({ storage: globalThis.localStorage,
   knownTypes: Object.keys(Encounters.ENEMIES) });
-const isPlaytestMode = new URLSearchParams(globalThis.location?.search || "").get("playtest") === "1";
+const rosterPlanInspector = isRosterPlanPlaytest ? document.createElement("pre") : null;
+if (rosterPlanInspector) {
+  rosterPlanInspector.id = "rosterPlanInspector";
+  rosterPlanInspector.setAttribute("aria-label", "Roster Plan inspection");
+  playtestHudTools?.append(rosterPlanInspector);
+}
 
 function createDefaultSaveData() {
   return {
@@ -283,8 +302,8 @@ const ENEMY_SEPARATION_STEP = 3;
 let enemySpatialHash = new Map();
 const RUN_PHASES = Object.freeze(Object.fromEntries([
   "STAGE_ENTER", "WAVE_ACTIVE", "INTERMISSION", "INTRODUCTION_PENDING", "INTRODUCTION_ACTIVE",
-  "BOSS_ACTIVE", "STAGE_CLEAR",
-  "STAGE_REWARD", "RUN_VICTORY", "RUN_DEAD"
+  "BOSS_ACTIVE", "BOSS_CLEAR", "STAGE_CLEAR",
+  "STAGE_REWARD", "NEXT_STAGE_ENTER", "RUN_VICTORY", "RUN_DEAD"
 ].map(phase => [phase, phase])));
 const BOSS_PHASES = Object.freeze({
   CHASE: "CHASE",
@@ -299,6 +318,9 @@ let currentWave = null;
 let waveRuntime = null;
 let encounterController = null;
 let pendingSpawnReservation = null;
+let attemptRosterPlan = null;
+let rosterPlanningFailure = null;
+let generateAttemptRosterPlan = options => RosterIntegration.createAttemptPlan(options);
 let waveComingBannerTimer = 0;
 let bossRuntime = null;
 let intermissionTimer = 0;
@@ -307,6 +329,7 @@ const introducedEnemyTypes = new Set();
 let introductionQueue = [];
 let currentEnemyIntroduction = null;
 let pendingWaveIndex = null;
+let pendingIntroductionPreservesWeaponCooldown = false;
 let isAbandonConfirmOpen = false;
 let isAbandoned = false;
 const abandonOverlay = document.getElementById("abandonOverlay");
@@ -463,6 +486,7 @@ function clearIntroductionTransient() {
   introductionQueue = [];
   currentEnemyIntroduction = null;
   pendingWaveIndex = null;
+  pendingIntroductionPreservesWeaponCooldown = false;
   enemyIntroduction.hidden = true;
 }
 function cancelPendingContinuousSpawn() {
@@ -500,18 +524,24 @@ function showNextEnemyIntroduction() {
   enemyIntroductionContinue.focus?.();
   return true;
 }
-function beginEnemyIntroductions(waveIndex) {
-  const planned = stageRuntime.definition.introductions?.[waveIndex] || [];
+function beginEnemyIntroductions(waveIndex, { preserveWeaponCooldown = false } = {}) {
+  const eligibleTypes = getWaveEligibleEnemyTypes(waveIndex);
+  const previousTypes = waveIndex > 0 ? getWaveEligibleEnemyTypes(waveIndex - 1) : [];
+  const planned = attemptRosterPlan
+    ? eligibleTypes.filter(type => !previousTypes.includes(type))
+    : stageRuntime.definition.introductions?.[waveIndex] || [];
   const undiscovered = planned.filter(type => !enemyDiscovery.has(type));
   const suppressed = planned.filter(type => enemyDiscovery.has(type));
   introductionQueue = undiscovered;
   observeTelemetry("recordEnemyEligibility", () => ({
-    eligibleTypes: Encounters.getContinuousEligibleTypes(stageRuntime.definition, waveIndex),
+    eligibleTypes,
     newlyUnlockedTypes: planned.slice(), newlyIntroducedTypes: undiscovered.slice(),
     introductionSuppressedTypes: suppressed.slice()
   }));
+  renderRosterPlanInspector();
   if (!introductionQueue.length) return false;
   pendingWaveIndex = waveIndex;
+  pendingIntroductionPreservesWeaponCooldown = preserveWeaponCooldown;
   currentEnemyIntroduction = null;
   runPhase = RUN_PHASES.INTRODUCTION_PENDING;
   clearInput();
@@ -533,9 +563,10 @@ function dismissEnemyIntroduction() {
     finalizeContinuousSpawn(pending);
     return true;
   }
+  const preserveWeaponCooldown = pendingIntroductionPreservesWeaponCooldown;
   clearIntroductionTransient();
   runPhase = RUN_PHASES.WAVE_ACTIVE;
-  clearInput({ weaponReady: true });
+  clearInput({ weaponReady: !preserveWeaponCooldown });
   return true;
 }
 function battlefieldActorFootprints() {
@@ -580,9 +611,9 @@ function battlefieldTelemetry() {
     obstacleCount: battlefieldRuntime.definition.obstacles.length
   } : {};
 }
-function initializeBattlefield(stage, placePlayer = false) {
+function initializeBattlefield(stage, placePlayer = false, seed = null) {
   battlefieldRuntime = Battlefields.createRuntime(stage.battlefieldId, {
-    seed: createBattlefieldSeed(), actorFootprints: battlefieldActorFootprints()
+    seed: seed ?? createBattlefieldSeed(), actorFootprints: battlefieldActorFootprints()
   });
   cameraRuntime = GameLayout.createCamera(canvas.width, canvas.height);
   if (placePlayer) {
@@ -591,6 +622,60 @@ function initializeBattlefield(stage, placePlayer = false) {
   }
   updateCameraRuntime();
   return battlefieldRuntime;
+}
+function rosterPlanSummary() {
+  if (!attemptRosterPlan) return { enabled: false };
+  const activeDefinition = stageRuntime?.definition || activeStages[Math.min(stageIndex, activeStages.length - 1)];
+  const stage = RosterIntegration.stagePlan(attemptRosterPlan, activeDefinition.id);
+  return { enabled: true, ...(isMultiStagePlaytest ? { multiStage: true } : {}),
+    planId: attemptRosterPlan.planId,
+    experimentId: attemptRosterPlan.experimentId, attemptSeed: attemptRosterPlan.seed,
+    runRoster: [...attemptRosterPlan.runRoster], stageId: stage.stageId,
+    stageRoster: [...stage.roster], waveEligibility: stage.waveEligibility.map(types => [...types]),
+    ...(isMultiStagePlaytest ? { stages: activeStages.map(definition => {
+      const planned = RosterIntegration.stagePlan(attemptRosterPlan, definition.id);
+      return { stageId: planned.stageId, roster: [...planned.roster],
+        waveEligibility: planned.waveEligibility.map(types => [...types]) };
+    }) } : {}),
+    failure: null };
+}
+function renderRosterPlanInspector() {
+  if (!rosterPlanInspector) return;
+  const run = playtestTelemetry?.getCurrentRun?.();
+  rosterPlanInspector.textContent = JSON.stringify({
+    ...(attemptRosterPlan ? rosterPlanSummary() : { enabled: isRosterPlanPlaytest,
+      failure: rosterPlanningFailure }),
+    waves: (run?.encounters || []).filter(encounter => encounter.type === "wave").map(encounter => ({
+      stage: encounter.stageId,
+      wave: encounter.waveIndex + 1,
+      eligible: encounter.eligibleEnemyTypes || [],
+      spawned: encounter.actuallySpawnedEnemyTypes || []
+    }))
+  }, null, 2);
+}
+function initializeAttemptRosterPlan() {
+  attemptRosterPlan = null;
+  rosterPlanningFailure = null;
+  if (!isRosterPlanPlaytest) return null;
+  try {
+    attemptRosterPlan = generateAttemptRosterPlan({ catalog: Encounters.ENEMIES,
+      stageDefinition: activeStages[0], continuous: ContinuousEncounter,
+      ...(isMultiStagePlaytest ? { stageDefinitions: activeStages,
+        experiment: RosterIntegration.MULTI_STAGE_EXPERIMENT } : {}),
+      planner: RosterPlanner, seed: battlefieldRuntime.seed });
+    return attemptRosterPlan;
+  } catch (error) {
+    rosterPlanningFailure = Object.freeze({ enabled: true, attemptSeed: battlefieldRuntime?.seed ?? null,
+      code: error?.code || "ROSTER_PLAN_FAILED", message: error?.message || "Roster planning failed",
+      details: error?.details || null });
+    observeTelemetry("recordRosterPlanFailure", () => rosterPlanningFailure);
+    renderRosterPlanInspector();
+    throw error;
+  }
+}
+function getWaveEligibleEnemyTypes(waveIndex) {
+  if (!attemptRosterPlan) return Encounters.getContinuousEligibleTypes(stageRuntime.definition, waveIndex);
+  return RosterIntegration.waveEligibility(attemptRosterPlan, stageRuntime.definition.id, waveIndex);
 }
 function clearBattlefieldRuntime() {
   battlefieldRuntime = null;
@@ -608,15 +693,68 @@ function clearBattlefieldRuntime() {
   waveRuntime = null;
   encounterController = null;
   pendingSpawnReservation = null;
+  attemptRosterPlan = null;
   bossRuntime = null;
 }
-function startWave(index, { preserveInput = false } = {}) {
+
+function stageLifecycleSnapshot(event, details = {}) {
+  const definition = stageRuntime?.definition || activeStages[stageIndex];
+  const planned = attemptRosterPlan && definition
+    ? RosterIntegration.stagePlan(attemptRosterPlan, definition.id) : null;
+  return { event, stageNumber: stageIndex + 1, stageId: definition?.id || null,
+    planId: attemptRosterPlan?.planId || null, battlefieldId: battlefieldRuntime?.id || null,
+    battlefieldSeed: battlefieldRuntime?.seed ?? null,
+    stageRoster: planned ? [...planned.roster] : [], playerHp: player.hp, playerMaxHp: player.maxHp,
+    playerLevel: level, playerXp: xp, score, equipment: equipmentStateSnapshot(), ...details };
+}
+
+function recordStageLifecycle(event, details = {}) {
+  if (!isMultiStagePlaytest) return;
+  observeTelemetry("recordStageEvent", () => stageLifecycleSnapshot(event, details));
+}
+
+function clearStageRuntimeForTransition() {
+  cancelPendingContinuousSpawn();
+  clearIntroductionTransient();
+  clearWeaponActions();
+  clearPendingLauncherEffects();
+  EnemyBehaviors.clearTransient(enemies, hazards);
+  resetHazardDamageRuntime();
+  enemies.length = 0;
+  enemySpatialHash = new Map();
+  bullets.length = 0;
+  weaponEffects.length = 0;
+  boss = null;
+  bossRuntime = null;
+  hasBossSpawned = false;
+  isBossDefeated = false;
+  bossDamageCooldown = 0;
+  currentWave = null;
+  waveRuntime = null;
+  encounterController = null;
+  pendingSpawnReservation = null;
+  stageRuntime = null;
+  battlefieldRuntime = null;
+  cameraRuntime = null;
+  intermissionTimer = 0;
+  stageClearTimer = 0;
+  waveComingBannerTimer = 0;
+  playerVelocity.x = 0;
+  playerVelocity.y = 0;
+  nextEnemyRuntimeId = 1;
+  clearInput();
+}
+function startWave(index, { preserveInput = false, preserveWeaponCooldown = false } = {}) {
   currentEnemyIntroduction = null;
   introductionQueue = [];
   pendingWaveIndex = null;
   currentWave = Object.freeze({ id: `${stageRuntime.definition.id}-wave-${index + 1}`,
     stageId: stageRuntime.definition.id, waveIndex: index, templateId: "continuous",
-    eligibleEnemyTypes: Encounters.getContinuousEligibleTypes(stageRuntime.definition, index),
+    eligibleEnemyTypes: getWaveEligibleEnemyTypes(index),
+    rosterPlan: attemptRosterPlan ? { enabled: true, planId: attemptRosterPlan.planId,
+      attemptSeed: attemptRosterPlan.seed,
+      stageRoster: [...RosterIntegration.stagePlan(attemptRosterPlan, stageRuntime.definition.id).roster],
+      plannedEligibleEnemyIds: getWaveEligibleEnemyTypes(index) } : { enabled: false },
     threatBudget: null, maxActiveThreat: null, spawnGroups: [], mechanics: [...stageRuntime.definition.mechanics],
     analysis: Object.freeze({ threat: null, expectedClearTime: null, expectedBaseScore: 0,
       performanceAllowance: 0, scoreCapacity: 0, calibrationPending: "continuous-encounter" }) });
@@ -630,19 +768,24 @@ function startWave(index, { preserveInput = false } = {}) {
   runSettlementState.progress.currentEncounter = { id: currentWave.id, type: "wave" };
   observeTelemetry("startEncounter", () => ({ type: "wave", definition: currentWave,
     ...battlefieldTelemetry(), player: telemetryPlayer() }));
-  if (beginEnemyIntroductions(index)) return;
+  if (beginEnemyIntroductions(index, { preserveWeaponCooldown })) return;
   runPhase = RUN_PHASES.WAVE_ACTIVE;
-  if (!preserveInput) clearInput({ weaponReady: true });
+  if (!preserveInput) clearInput({ weaponReady: !preserveWeaponCooldown });
 }
 function enterStage() {
   runPhase = RUN_PHASES.STAGE_ENTER;
   const definition = activeStages[stageIndex];
-  if (battlefieldRuntime?.id !== definition.battlefieldId) initializeBattlefield(definition, true);
+  if (!battlefieldRuntime || battlefieldRuntime.id !== definition.battlefieldId) {
+    const stageSeed = attemptRosterPlan
+      ? RosterIntegration.deriveStageSeed(attemptRosterPlan.seed, definition.id, stageIndex) : null;
+    initializeBattlefield(definition, true, stageSeed);
+  }
   stageRuntime = { definition, waveIndex: 0, recentTemplates: [], completed: false };
   encounterController = ContinuousEncounter.createController({ waveCount: definition.waveCount,
     seed: battlefieldRuntime.seed });
   runSettlementState.progress.stage = stageIndex + 1;
-  startWave(0);
+  recordStageLifecycle("stage-start");
+  startWave(0, { preserveWeaponCooldown: isMultiStagePlaytest && stageIndex > 0 });
 }
 // Reserved hooks: no live clear, Boss or performance awards exist yet.
 function getEncounterAwards(type, runtime) {
@@ -707,12 +850,22 @@ function completeBossEncounter() {
   completeCurrentEncounter("boss", bossRuntime);
   isBossDefeated = true;
   boss = null;
-  recordBossOneDefeat();
   stageRuntime.completed = true;
   runSettlementState.progress.completedStages += 1;
-  saveData.progression.highestStage = Math.max(saveData.progression.highestStage, stageIndex + 1);
-  saveGame();
-  runPhase = RUN_PHASES.STAGE_CLEAR;
+  if (isMultiStagePlaytest) {
+    // The Boss encounter awards and its completion are already applied. Replace the
+    // encounter checkpoint so the secured snapshot also contains the Stage clear.
+    secureSettlementCheckpoint(runSettlementState);
+    recordStageLifecycle("boss-clear");
+    recordStageLifecycle("checkpoint-secured", {
+      checkpoint: runSettlementState.securedCheckpoint
+    });
+  } else {
+    recordBossOneDefeat();
+    saveData.progression.highestStage = Math.max(saveData.progression.highestStage, stageIndex + 1);
+    saveGame();
+  }
+  runPhase = isMultiStagePlaytest ? RUN_PHASES.BOSS_CLEAR : RUN_PHASES.STAGE_CLEAR;
   stageClearTimer = 0;
   bullets.length = 0;
   clearWeaponActions();
@@ -855,6 +1008,7 @@ function renderMetaView(view) {
 
 function showView(view) {
   if (!appViews[view]) return false;
+  if (view === APP_VIEWS.STAGE_REWARD_PREVIEW && (!isPlaytestMode || currentView !== APP_VIEWS.HUB)) return false;
   clearInput();
   if (view === APP_VIEWS.RESULTS) {
     isGameStarted = false;
@@ -872,7 +1026,44 @@ function showView(view) {
   if (view === APP_VIEWS.RESULTS) {
     document.getElementById("resultsOutcome").focus?.();
   }
+  if (view === APP_VIEWS.STAGE_REWARD_PREVIEW) document.getElementById("stageRewardPreviewTitle").focus?.();
   if (view === APP_VIEWS.GAME) resizeCanvasDisplay();
+  return true;
+}
+
+// Presentation-only data: { stageLabel, description, cards: [{ title, description, visualLabel }] }.
+// No Run, Build, reward selection, or RNG state is read or changed here.
+function renderStageRewardPreview({ stageLabel = "STAGE CONTEXT UNCONFIGURED",
+    description = "Stage Reward content has not been configured.", cards = [] } = {}) {
+  document.getElementById("stageRewardPreviewContext").textContent = stageLabel;
+  document.getElementById("stageRewardPreviewDescription").textContent = description;
+  const container = document.getElementById("stageRewardPreviewCards");
+  if (!Array.isArray(cards) || cards.length === 0) {
+    const empty = textElement("div", "stage-reward-preview-empty", "");
+    empty.append(textElement("strong", "", "UNCONFIGURED TEMPLATE"),
+      textElement("p", "", "No Stage Rewards are available in this preview."));
+    container.replaceChildren(empty);
+    return;
+  }
+  container.replaceChildren(...cards.map(card => {
+    const element = textElement("article", "stage-reward-preview-card", "");
+    if (card.visualLabel) element.append(textElement("span", "", card.visualLabel));
+    element.append(textElement("h2", "", card.title || "Untitled card"),
+      textElement("p", "", card.description || ""));
+    return element;
+  }));
+}
+
+function openStageRewardPreview() {
+  if (!isPlaytestMode || currentView !== APP_VIEWS.HUB) return false;
+  renderStageRewardPreview();
+  return showView(APP_VIEWS.STAGE_REWARD_PREVIEW);
+}
+
+function closeStageRewardPreview() {
+  if (currentView !== APP_VIEWS.STAGE_REWARD_PREVIEW) return false;
+  showView(APP_VIEWS.HUB);
+  stageRewardPreviewButton?.focus?.();
   return true;
 }
 
@@ -886,6 +1077,14 @@ function requestHub() {
 }
 
 function formatResultNumber(value) { return Number(value).toLocaleString("en-US"); }
+
+function deepFreezePlainData(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.values(value).forEach(deepFreezePlainData);
+    Object.freeze(value);
+  }
+  return value;
+}
 
 function resultProgressLabel(endReason, progress) {
   if (!progress) return "NO SECURED CHECKPOINT";
@@ -904,8 +1103,10 @@ function createRunResultSummary(endReason, settlement) {
     : endReason === RUN_END_REASONS.DEATH ? "REACHED " : "";
   return Object.freeze({
     endReason,
-    outcome: endReason === RUN_END_REASONS.VICTORY ? "VICTORY"
+    outcome: endReason === RUN_END_REASONS.VICTORY
+      ? (isMultiStagePlaytest ? "TEST VICTORY" : "VICTORY")
       : endReason === RUN_END_REASONS.DEATH ? "DEFEAT" : "RUN ABANDONED",
+    ...(isMultiStagePlaytest ? { technicalValidation: true } : {}),
     progressLabel: progress ? `${prefix}${progressDetail}` : progressDetail,
     score: settlement?.finalScore ?? 0,
     pointsEarned: settlement?.points ?? 0,
@@ -965,11 +1166,22 @@ function startGameplay() {
   audioManager.unlock();
   ensurePlaytestTelemetry();
   isGameStarted = true;
-  resetGame();
+  try {
+    resetGame();
+  } catch (error) {
+    isGameStarted = false;
+    clearBattlefieldRuntime();
+    showView(APP_VIEWS.PREPARATION);
+    if (preparationFeedback) preparationFeedback.textContent =
+      `Roster Plan error: ${rosterPlanningFailure?.message || error?.message || "unknown failure"}`;
+    console.error("Roster Plan prevented this Playtest Attempt.", rosterPlanningFailure || error);
+    return false;
+  }
   saveData.statistics.totalRuns += 1;
   saveGame();
   showView(APP_VIEWS.GAME);
   updateHud();
+  return true;
 }
 
 function renderPreparation() {
@@ -1013,7 +1225,7 @@ function deployPreparation() {
   const owned = ownedWeaponIds();
   if (!owned.includes(preparationLoadout[0]) || (preparationLoadout[1] && (!owned.includes(preparationLoadout[1]) || preparationLoadout[1] === preparationLoadout[0]))) return false;
   preparationEquipment = CanvaWarEquipment.normalizeSelection(preparationEquipment, ownedEquipmentIds());
-  configureWeaponLoadout(preparationLoadout); startGameplay(); return true;
+  configureWeaponLoadout(preparationLoadout); return startGameplay();
 }
 
 function referenceButton(label, handler) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.addEventListener("click", handler); return button; }
@@ -1258,14 +1470,27 @@ if (playtestHudTools) playtestHudTools.hidden = !isPlaytestMode;
 if (playtestWaveComingButton) {
   playtestWaveComingButton.hidden = !isPlaytestMode;
   playtestWaveComingButton.addEventListener("click", () => {
-    if (!isGameStarted || runPhase !== RUN_PHASES.WAVE_ACTIVE ||
-        stageRuntime.waveIndex + 1 >= stageRuntime.definition.waveCount) return;
+    if (isMultiStagePlaytest && runPhase === RUN_PHASES.BOSS_ACTIVE && boss) {
+      boss.hp = 0;
+      completeBossEncounter();
+      return;
+    }
+    if (!isGameStarted || runPhase !== RUN_PHASES.WAVE_ACTIVE) return;
+    const finalWave = stageRuntime.waveIndex + 1 >= stageRuntime.definition.waveCount;
+    // The technical two-Stage slice reuses this Playtest assist to reach each Boss.
+    // Roster-only and ordinary Playtest retain the existing final-Wave restriction.
+    if (finalWave && !isMultiStagePlaytest) return;
     const viewport = cameraViewportRect();
     handleLogicalWaveComplete(ContinuousEncounter.computeFill(enemies, viewport, pendingSpawnArea()));
   });
 }
 const playtestMetaTools = document.getElementById("playtestMetaTools");
 if (playtestMetaTools) playtestMetaTools.hidden = !isPlaytestMode;
+if (stageRewardPreviewButton) {
+  stageRewardPreviewButton.hidden = !isPlaytestMode;
+  stageRewardPreviewButton.addEventListener("click", openStageRewardPreview);
+}
+stageRewardPreviewClose?.addEventListener("click", closeStageRewardPreview);
 document.getElementById("testPointsButton")?.addEventListener("click", () => {
   if (!isPlaytestMode) return;
   saveData.progression.points += 500; saveGame();
@@ -1806,6 +2031,7 @@ function resetGame() {
   relaySlotPulseTimer = 0;
   battlefieldRuntime = null;
   initializeBattlefield(activeStages[0], true);
+  initializeAttemptRosterPlan();
   player.speed = playerStats.speed;
   player.maxHp = playerStats.maxHp;
   player.hp = playerStats.maxHp;
@@ -1865,7 +2091,9 @@ function resetGame() {
   keys.s = false;
   keys.d = false;
   renderBuildPanel();
-  observeTelemetry("startRun", () => ({ player: telemetryPlayer(), ...battlefieldTelemetry() }));
+  observeTelemetry("startRun", () => ({ player: telemetryPlayer(), ...battlefieldTelemetry(),
+    rosterPlan: rosterPlanSummary() }));
+  renderRosterPlanInspector();
   enterStage();
 }
 
@@ -2013,8 +2241,12 @@ function update(deltaTime) {
   if (isGameOver || isChoosingUpgrade || isAbandonConfirmOpen || isBuildDetailOpen || isPauseOpen || isAbandoned) {
     return;
   }
-  comboNotificationTimer = Math.max(0, comboNotificationTimer - deltaTime);
-  if (comboNotification) comboNotification.hidden = comboNotificationTimer <= 0;
+  if (runPhase === RUN_PHASES.BOSS_CLEAR) {
+    runPhase = RUN_PHASES.STAGE_CLEAR;
+    stageClearTimer = 0;
+    recordStageLifecycle("stage-clear");
+    return;
+  }
 
   if (runPhase === RUN_PHASES.STAGE_CLEAR) {
     stageClearTimer += deltaTime;
@@ -2023,7 +2255,15 @@ function update(deltaTime) {
   }
   if (runPhase === RUN_PHASES.STAGE_REWARD) {
     handleStageReward(stageRuntime);
-    if (stageIndex + 1 < activeStages.length) { stageIndex++; enterStage(); }
+    recordStageLifecycle("stage-reward-hook", { configured: false });
+    if (stageIndex + 1 < activeStages.length) {
+      if (isMultiStagePlaytest) {
+        recordStageLifecycle("stage-transition", {
+          nextStageNumber: stageIndex + 2, nextStageId: activeStages[stageIndex + 1].id
+        });
+        runPhase = RUN_PHASES.NEXT_STAGE_ENTER;
+      } else { stageIndex++; enterStage(); }
+    }
     else {
       clearIntroductionTransient();
       runPhase = RUN_PHASES.RUN_VICTORY;
@@ -2033,6 +2273,14 @@ function update(deltaTime) {
     }
     return;
   }
+  if (runPhase === RUN_PHASES.NEXT_STAGE_ENTER) {
+    clearStageRuntimeForTransition();
+    stageIndex++;
+    enterStage();
+    return;
+  }
+  comboNotificationTimer = Math.max(0, comboNotificationTimer - deltaTime);
+  if (comboNotification) comboNotification.hidden = comboNotificationTimer <= 0;
   if (runPhase === RUN_PHASES.INTRODUCTION_PENDING) {
     if (!showNextEnemyIntroduction()) {
       clearIntroductionTransient();
@@ -2335,6 +2583,7 @@ function finalizeContinuousSpawn(pending) {
   enemies.push(pending.enemy);
   observeTelemetry("recordContinuousSpawnCommitted", () => ({ type: pending.enemy.type,
     area: pending.reservation.area, phase: pending.reservation.phase }));
+  renderRosterPlanInspector();
   observeTelemetry("recordLifecycleTransition", () => ({ type: pending.enemy.type, to: pending.enemy.lifecycle }));
   return true;
 }
@@ -2345,7 +2594,7 @@ function dispatchContinuousSpawn(fill, requestedCeiling = null) {
   const ceiling = requestedCeiling ?? (isComing ? ContinuousEncounter.STRUCTURE.controllerCeiling :
     ContinuousEncounter.effectiveNormalTarget(encounterController, stageRuntime.waveIndex));
   const credit = isComing ? encounterController.comingCredit : encounterController.normalCredit;
-  const types = Encounters.getContinuousEligibleTypes(stageRuntime.definition, stageRuntime.waveIndex);
+  const types = getWaveEligibleEnemyTypes(stageRuntime.waveIndex);
   const pendingCount = encounterController.pendingReservations.length;
   if (!ContinuousEncounter.canReserveManagedEnemy(enemies, pendingCount)) {
     observeTelemetry("recordSpawnTypeRejected", () => ({ type: null, reason: "managed-cap" }));
@@ -2805,10 +3054,14 @@ function settleRun(endReason) {
     return null;
   }
 
-  lastSettlement = calculateSettlement(settlementState);
+  const calculatedSettlement = calculateSettlement(settlementState);
+  lastSettlement = isMultiStagePlaytest
+    ? deepFreezePlainData(calculatedSettlement) : calculatedSettlement;
   saveData.progression.points += lastSettlement.points;
   saveGame();
   hasSettledRun = true;
+  recordStageLifecycle("run-outcome", { outcome: endReason,
+    technicalValidation: isMultiStagePlaytest, settlement: lastSettlement });
   observeRunEnd(endReason, lastSettlement, settlementState);
   return lastSettlement;
 }
@@ -3442,6 +3695,7 @@ function updateEnemies(deltaTime) {
   const completedKineticPushes = updateKineticPushMotion(deltaTime);
   EnemyBehaviors.updateEnemies({ enemies, definitions: Encounters.ENEMIES, hazards,
     player, playerVelocity, deltaTime, arena: bounds,
+    shouldContinue: () => !isGameOver && currentView === APP_VIEWS.GAME && Boolean(battlefieldRuntime),
     isActive: canEnemyAct, moveChase: moveEnemyTowardPlayer,
     moveToRange: moveEnemyToRange,
     moveCharge: moveEnemyCharge,
@@ -4229,6 +4483,9 @@ function updateHud() {
   const waveValue = document.getElementById("waveValue");
   const waveNumber = (stageRuntime?.waveIndex ?? 0) + 1;
   const waveCount = stageRuntime?.definition.waveCount ?? 0;
+  if (playtestWaveComingButton) playtestWaveComingButton.textContent =
+    isMultiStagePlaytest && runPhase === RUN_PHASES.BOSS_ACTIVE
+      ? "DEMO BOSS CLEAR" : "DEMO WAVE COMING";
   encounterBar?.classList?.remove?.("is-preparing", "is-boss");
   if (runPhase === RUN_PHASES.BOSS_ACTIVE && boss) {
     stageValue.textContent = "BOSS";
@@ -4345,6 +4602,11 @@ function initializePlaytestTelemetry() {
           worldHeight: battlefieldRuntime.definition.bounds.height,
           obstacleCount: battlefieldRuntime.definition.obstacles.length } : null,
         prototype: Encounters.isPrototypeEnabled(globalThis.location?.search || "") ? Encounters.COMBAT_VARIETY_V1.id : null,
+        rosterPlanner: { requested: isRosterPlanPlaytest,
+          ...(isMultiStagePlaytest ? { multiStage: true } : {}),
+          experimentId: isRosterPlanPlaytest
+            ? (isMultiStagePlaytest ? RosterIntegration.MULTI_STAGE_EXPERIMENT.id
+              : RosterIntegration.EXPERIMENT.id) : null },
         maxActiveThreatCurve: activeStages[0].maxActiveThreatCurve, enemies: Encounters.ENEMIES,
         clearTimeWeights: Encounters.CONFIG.clearTime, baseHandlingTime: Encounters.CONFIG.baseHandlingTime,
         bossExpectedClearTime: Encounters.BOSSES["boss-1"].analysis.expectedClearTime,

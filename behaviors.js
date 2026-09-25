@@ -504,6 +504,8 @@
 
   function updateEnemies(options) {
     if (options.combatActive === false) return;
+    const shouldContinue = () => typeof options.shouldContinue !== "function" ||
+      options.shouldContinue() !== false;
     const deltaTime = Number.isFinite(options.deltaTime) ? Math.max(0, options.deltaTime) : 0;
     const living = options.enemies.filter(options.isActive);
     for (const enemy of living) {
@@ -511,8 +513,10 @@
     }
     const context = { ...options };
     const activeHazardTime = updateActiveHazards(options.hazards, deltaTime, context);
+    if (!shouldContinue()) return;
     const support = applySupportLinks(living, options.definitions, deltaTime, context);
     for (const enemy of living) {
+      if (!shouldContinue()) break;
       const definition = options.definitions[enemy.type];
       const handler = PROFILE_HANDLERS[definition?.behavior.profile];
       if (!handler) throw new Error(`Unknown Enemy behavior profile: ${definition?.behavior.profile}`);

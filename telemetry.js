@@ -35,6 +35,7 @@
     }
     let sequence = 0, run = null, encounter = null;
     const completedRuns = [];
+    const rosterPlanningFailures = [];
     const enemyMetadata = configuration.enemies || {};
     const maxActiveEnemies = configuration.maxActiveEnemies ?? configuration.config?.maxActiveEnemies ?? Infinity;
 
@@ -89,14 +90,17 @@
       run = null;
     }
     function startRun({ player, battlefieldId = null, battlefieldSeed = null,
-      worldWidth = null, worldHeight = null, obstacleCount = null } = {}) {
+      worldWidth = null, worldHeight = null, obstacleCount = null, rosterPlan = null } = {}) {
       const playerStart = copy(player || {});
+      const rosterPlanSnapshot = copy(rosterPlan || { enabled: false });
       // A reset without a terminal game event still preserves the previous observations.
       if (run) finishRun({ endReason: "run-ended-other", player: { ...run.playerStart,
         playerHp: run.finalPlayerHp, playerLevel: run.finalPlayerLevel } });
       run = { runSequence: ++sequence, startedAt: timestamp(), endedAt: null, endReason: null,
         completed: false, stageReached: null, waveReached: 0, bossReached: false, victory: false,
         battlefieldId, battlefieldSeed, worldWidth, worldHeight, obstacleCount,
+        rosterPlan: rosterPlanSnapshot,
+        ...(rosterPlanSnapshot?.multiStage ? { stageEvents: [] } : {}),
         playerStart, startingLoadout: playerStart.loadout || null,
         startingEquipment: playerStart.equipment?.equipped || null,
         rewardRng: playerStart.rewardRng || null,
@@ -167,6 +171,8 @@
         waveComingPeakProjectedFill: 0,
         eligibleEnemyTypes: source.eligibleEnemyTypes || [], newlyUnlockedTypes: [],
         newlyIntroducedTypes: [], introductionSuppressedTypes: [],
+        ...(source.rosterPlan?.enabled ? { rosterPlan: copy(source.rosterPlan),
+          actuallySpawnedEnemyTypes: [] } : {}),
         spawnCreditNormal: 0, spawnCreditComing: 0, spawnTypeHistory: [],
         spawnTypeRejectedByCap: {}, spawnTypeRejectedByFill: {}, spawnTypeRejectedByPlacement: {},
         spawnPlacementAttempts: 0, spawnPlacementFailures: 0, spawnPlacementFailureReason: {},
@@ -336,6 +342,11 @@
       }
       if (state) encounter.data.equipment.finalState = copy(state);
     }
+    function recordStageEvent(details = {}) {
+      if (!run || !Array.isArray(run.stageEvents)) return;
+      run.stageEvents.push({ sequence: run.stageEvents.length + 1, recordedAt: timestamp(),
+        ...copy(details) });
+    }
     function uniqueBehaviorEvent(setName, id, callback) {
       if (!encounter) return;
       const events = encounter.behaviorEvents[setName];
@@ -344,7 +355,8 @@
       events.add(key);
       callback(encounter.data);
     }
-    const report = runs => copy({ schemaVersion: 1, generatedAt: timestamp(), environment, configuration, runs });
+    const report = runs => copy({ schemaVersion: 1, generatedAt: timestamp(), environment, configuration,
+      ...(rosterPlanningFailures.length ? { rosterPlanningFailures } : {}), runs });
     return Object.freeze({ enabled,
       startRun: safe("start run", startRun), startEncounter: safe("start encounter", startEncounter),
       recordEncounterFrame: safe("record frame", recordEncounterFrame),
@@ -568,7 +580,13 @@
           encounter.data.normalRefillEvents++;
           encounter.data.normalRefillRequestedArea += nonNegative(area);
         }
-        if (type) increment(encounter.data.enemyComposition, type);
+        if (type) {
+          increment(encounter.data.enemyComposition, type);
+          if (Array.isArray(encounter.data.actuallySpawnedEnemyTypes) &&
+              !encounter.data.actuallySpawnedEnemyTypes.includes(type)) {
+            encounter.data.actuallySpawnedEnemyTypes.push(type);
+          }
+        }
       }),
       recordDispatchPulse: safe("record dispatch pulse", ({ reservationsCommitted } = {}) => {
         if (!encounter) return;
@@ -789,6 +807,10 @@
           run.enemyIntroductionsShown.push(enemyType);
         }
       }),
+      recordRosterPlanFailure: safe("record roster planning failure", details => {
+        rosterPlanningFailures.push(copy(details || {}));
+      }),
+      recordStageEvent: safe("record Stage event", recordStageEvent),
       recordUpgrade: safe("record upgrade", recordUpgrade),
       recordUpgradeChoice: safe("record upgrade choice", recordUpgradeChoice),
       recordEvolutionAcquisition: safe("record evolution acquisition", recordEvolutionAcquisition),

@@ -44,6 +44,26 @@ test("Playtest Mode requires the explicit playtest=1 query value", () => {
   assert.equal(T.isEnabled("?playtest=1"), true);
   assert.equal(T.isEnabled("?debug=yes&playtest=1"), true);
 });
+test("multi-Stage lifecycle telemetry is additive and remains in one Run record", () => {
+  const ordinary = create();
+  ordinary.startRun({ player, rosterPlan: { enabled: false } });
+  assert.equal("stageEvents" in ordinary.getCurrentRun(), false);
+
+  const telemetry = create();
+  telemetry.startRun({ player, rosterPlan: { enabled: true, multiStage: true,
+    planId: "technical-plan" } });
+  telemetry.recordStageEvent({ event: "stage-start", stageNumber: 1, stageId: "stage-1" });
+  telemetry.recordStageEvent({ event: "stage-transition", stageNumber: 1,
+    nextStageId: "stage-2-technical" });
+  telemetry.recordStageEvent({ event: "stage-start", stageNumber: 2,
+    stageId: "stage-2-technical" });
+  const active = telemetry.getCurrentRun();
+  assert.equal(active.runSequence, 1);
+  assert.deepEqual(active.stageEvents.map(event => event.event),
+    ["stage-start", "stage-transition", "stage-start"]);
+  active.stageEvents[0].event = "mutated";
+  assert.equal(telemetry.getCurrentRun().stageEvents[0].event, "stage-start");
+});
 test("Equipment telemetry is additive, encounter-scoped, and exported with final state", () => {
   const telemetry = create();
   const equipmentPlayer = { ...player, equipment: { equipped: {

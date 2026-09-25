@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260925-ui-4a-results">
+  <link rel="stylesheet" href="style.css?v=20260925-ui-4b-template">
 </head>
 <body>
   <main class="app">
@@ -24,6 +24,7 @@
           <div id="playtestMetaTools" class="playtest-meta-tools" hidden>
             <button id="testPointsButton" type="button">+500 TEST POINTS</button>
             <span id="testPointsStatus" role="status"></span>
+            <button id="stageRewardPreviewButton" class="stage-reward-preview-entry" type="button">PREVIEW STAGE REWARD</button>
           </div>
         </nav>
         <aside id="lastRunCard" class="last-run-card" aria-labelledby="lastRunHeading" hidden>
@@ -33,6 +34,23 @@
           <div class="last-run-totals"><span id="lastRunScore"></span><span id="lastRunPoints"></span></div>
           <button id="viewSummaryButton" type="button">VIEW SUMMARY</button>
         </aside>
+      </div>
+    </section>
+
+    <section id="stageRewardPreviewView" class="app-view stage-reward-preview-view" aria-labelledby="stageRewardPreviewTitle" hidden>
+      <div class="stage-reward-preview-panel">
+        <header class="stage-reward-preview-heading">
+          <p class="menu-kicker">PLAYTEST · UI TEMPLATE ONLY</p>
+          <h1 id="stageRewardPreviewTitle" tabindex="-1">STAGE REWARD</h1>
+          <p id="stageRewardPreviewContext" class="stage-reward-preview-context"></p>
+          <p id="stageRewardPreviewDescription" class="stage-reward-preview-description"></p>
+        </header>
+        <div id="stageRewardPreviewCards" class="stage-reward-preview-cards" aria-label="Stage reward card layout"></div>
+        <footer class="stage-reward-preview-actions">
+          <span>Future player action · unavailable in this template</span>
+          <button type="button" disabled>CHOOSE REWARD</button>
+          <button id="stageRewardPreviewClose" type="button">← CLOSE PREVIEW</button>
+        </footer>
       </div>
     </section>
 
@@ -267,20 +285,22 @@
     </section>
   </main>
 
-  <script src="settlement.js?v=20260925-ui-4a-results"></script>
-  <script src="battlefields.js?v=20260925-ui-4a-results"></script>
-  <script src="encounters.js?v=20260925-ui-4a-results"></script>
-  <script src="continuous-encounter.js?v=20260925-ui-4a-results"></script>
-  <script src="behaviors.js?v=20260925-ui-4a-results"></script>
-  <script src="weapons.js?v=20260925-ui-4a-results"></script>
-  <script src="build.js?v=20260925-ui-4a-results"></script>
-  <script src="equipment.js?v=20260925-ui-4a-results"></script>
-  <script src="layout.js?v=20260925-ui-4a-results"></script>
-  <script src="audio.js?v=20260925-ui-4a-results"></script>
-  <script src="enemy-discovery.js?v=20260925-ui-4a-results"></script>
-  <script src="telemetry.js?v=20260925-ui-4a-results"></script>
-  <script src="playtest-bridge.js?v=20260925-ui-4a-results"></script>
-  <script src="telemetry-ui.js?v=20260925-ui-4a-results"></script>
-  <script src="game.js?v=20260925-ui-4a-results"></script>
+  <script src="settlement.js?v=20260925-ui-4b-template"></script>
+  <script src="battlefields.js?v=20260925-ui-4b-template"></script>
+  <script src="encounters.js?v=20260925-ui-4b-template"></script>
+  <script src="continuous-encounter.js?v=20260925-ui-4b-template"></script>
+  <script src="roster-planner.js?v=20260925-ui-4b-template"></script>
+  <script src="roster-integration.js?v=20260925-ui-4b-template"></script>
+  <script src="behaviors.js?v=20260925-ui-4b-template"></script>
+  <script src="weapons.js?v=20260925-ui-4b-template"></script>
+  <script src="build.js?v=20260925-ui-4b-template"></script>
+  <script src="equipment.js?v=20260925-ui-4b-template"></script>
+  <script src="layout.js?v=20260925-ui-4b-template"></script>
+  <script src="audio.js?v=20260925-ui-4b-template"></script>
+  <script src="enemy-discovery.js?v=20260925-ui-4b-template"></script>
+  <script src="telemetry.js?v=20260925-ui-4b-template"></script>
+  <script src="playtest-bridge.js?v=20260925-ui-4b-template"></script>
+  <script src="telemetry-ui.js?v=20260925-ui-4b-template"></script>
+  <script src="game.js?v=20260925-ui-4b-template"></script>
 </body>
 </html>
