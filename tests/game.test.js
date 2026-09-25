@@ -133,6 +133,8 @@ globalThis.__gameTest = {
   getLastSettlement() {
     return lastSettlement;
   },
+  getLastRunSummary() { return lastRunSummary; },
+  presentRunResult, openLastRunSummary,
   getBattlefieldRuntime() {
     return battlefieldRuntime;
   },
@@ -207,7 +209,7 @@ function loadGame(initialStorage = {}, options = {}) {
       id,
       tagName: "DIV",
       _textContent: "",
-      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView"].includes(id),
+      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView", "resultsView", "lastRunCard"].includes(id),
       children: [],
       dataset: {},
       attributes: {},
@@ -297,6 +299,7 @@ function loadGame(initialStorage = {}, options = {}) {
   const elements = {
     gameCanvas: canvas,
     hubView: createElement("hubView"),
+    resultsView: createElement("resultsView"),
     shopView: createElement("shopView"),
     armoryView: createElement("armoryView"),
     equipmentView: createElement("equipmentView"),
@@ -358,8 +361,6 @@ function loadGame(initialStorage = {}, options = {}) {
     slotBRow: createElement("slotBRow"),
     deployablesSection: createElement("deployablesSection"),
     playtestHudTools: createElement("playtestHudTools"),
-    terminalActions: createElement("terminalActions"),
-    terminalBackToHubButton: createElement("terminalBackToHubButton"),
     playtestBuildDemoButton: createElement("playtestBuildDemoButton"),
     playtestWaveComingButton: createElement("playtestWaveComingButton"),
     arenaRegion: createElement("arenaRegion"),
@@ -413,7 +414,6 @@ function loadGame(initialStorage = {}, options = {}) {
   elements.pauseOverlay.hidden = true;
   elements.deployablesSection.hidden = true;
   elements.playtestHudTools.hidden = true;
-  elements.terminalActions.hidden = true;
   elements.comboNotification.hidden = true;
   elements.playtestBuildDemoButton.hidden = true;
   elements.playtestWaveComingButton.hidden = true;
@@ -915,6 +915,8 @@ function testGameplayHubReturnUsesAbandon() {
   game.listeners["confirmAbandonButton:click"]();
   assert.equal(game.getState().isAbandoned, true);
   assert.equal(game.getState().isGameStarted, false);
+  assert.equal(game.getCurrentView(), "results");
+  game.listeners["resultsReturnButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
   assert.equal(game.elements.hubView.hidden, false);
   assert.equal(game.elements.gameView.hidden, true);
@@ -924,14 +926,11 @@ function testTerminalStatesReturnToHubAfterSettlement() {
   for (const endState of ["gameOver", "victory"]) {
     const game = loadGame();
     startGame(game);
-    game.settleRun(endState === "victory"
-      ? game.settlement.RUN_END_REASONS.VICTORY
-      : game.settlement.RUN_END_REASONS.DEATH);
-    game.setState({ isGameOver: endState === "gameOver", isVictory: endState === "victory" });
+    if (endState === "victory") { game.setState({ runPhase: "STAGE_REWARD" }); game.update(0); }
+    else game.takeDamage(game.player.hp, "normal");
     const settlement = game.getLastSettlement();
-    game.updateArenaPresentation();
-    assert.equal(game.elements.terminalActions.hidden, false);
-    game.listeners["terminalBackToHubButton:click"]();
+    assert.equal(game.getCurrentView(), "results");
+    game.listeners["resultsReturnButton:click"]();
     assert.equal(game.getCurrentView(), "hub");
     assert.equal(game.getLastSettlement(), settlement);
     assert.equal(game.getBattlefieldRuntime(), null);
@@ -943,11 +942,12 @@ function testTerminalStatesReturnToHubAfterSettlement() {
 
 function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="hubView" class="app-view hub-view"/);
+  assert.match(indexSource, /<section id="resultsView" class="app-view results-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="shopView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260921-equipment-v1-1"/);
+  assert.match(indexSource, /href="style\.css\?v=20260925-ui-4a-results"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
@@ -972,7 +972,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260921-equipment-v1-1";
+  const scriptVersion = "20260925-ui-4a-results";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
   assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
@@ -1307,7 +1307,9 @@ test("simultaneous lethal Boss contact and bullet gives Death priority and no pe
   assert.equal(game.getSaveData().progression.defeatedBosses.length, 0);
   assert.equal(game.getRunSettlementState().progress.completedBossEncounters, 0);
   assert.equal(game.getRunSettlementState().securedCheckpoint, null);
-  assert.equal(game.getState().bossRuntime.damageTaken, 1);
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.getState().bossRuntime, null);
+  assert.equal(game.getLastRunSummary().endReason, "death");
 });
 
 test("Boss pause freezes timing and lethal HP alone never persists", () => {
@@ -1346,7 +1348,8 @@ test("Abandon overlay pauses, cancels, and settles only the checkpoint", () => {
   game.abandonRun(); assert.equal(game.getState().isAbandoned, true);
   assert.equal(game.getLastSettlement().finalScore, 0);
   game.update(100); assert.equal(game.getState().intermissionTimer, 0);
-  game.listeners.keydown({ key: "r" });
+  game.listeners["resultsReturnButton:click"]();
+  game.startGameplay();
   assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
   assert.equal(game.getState().isAbandoned, false);
   game.openAbandon(); game.abandonRun(); assert.equal(game.getLastSettlement(), null);
@@ -1433,8 +1436,7 @@ test("Death uses current state while Abandon uses the secured checkpoint during 
       width: 20, height: 20, visualWidth: 20, visualHeight: 20, hp: 1, lifecycle: "ACTIVE", speed: 0 }));
     death.handlePlayerEnemyCollisions();
     assert.equal(death.getState().runPhase, "RUN_DEAD");
-    assert.equal(death.getState().encounterController.waveProgressReadinessStableTime, 0);
-    assert.equal(death.getState().encounterController.waveProgressReadinessBlockedReason, "run-ended");
+    assert.equal(death.getState().encounterController, null);
     assert.equal(death.getLastSettlement().finalScore, checkpointScore + 9, `death ${phase}`);
 
     const abandon = loadGame(); startGame(abandon); finishWave(abandon);
@@ -2180,10 +2182,12 @@ test("Victory settles once before a bounded delta-time presentation and returns 
   const totalRuns = game.getSaveData().statistics.totalRuns;
   assert.ok(settlement);
   assert.equal(points, settlement.points);
-  assert.equal(game.getCurrentView(), "game");
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.elements.resultsScore.textContent, "1,000");
+  assert.equal(game.elements.resultsPoints.textContent, `+${settlement.points}`);
 
-  game.update(3.49);
-  assert.equal(game.getCurrentView(), "game");
+  game.update(5.99);
+  assert.equal(game.getCurrentView(), "results");
   assert.equal(game.getLastSettlement(), settlement);
   game.update(0.01);
   assert.equal(game.getCurrentView(), "hub");
@@ -2191,6 +2195,100 @@ test("Victory settles once before a bounded delta-time presentation and returns 
   assert.equal(game.getSaveData().statistics.totalRuns, totalRuns);
   assert.equal(game.settleRun(game.settlement.RUN_END_REASONS.VICTORY), settlement);
   assert.equal(game.getSaveData().progression.points, points);
+});
+
+test("Victory CONTINUE and Hub replay read one immutable settled result without World or Save writes", () => {
+  const game = loadGame(); startGame(game);
+  game.settlement.awardScore(game.getRunSettlementState(), "enemyKill", 1200);
+  game.configureWeaponLoadout(["starter", "scatter"]);
+  game.setBuildState({ discoveredCombos: ["crossfire"] });
+  game.setState({ runPhase: "STAGE_REWARD" }); game.update(0);
+  const summary = game.getLastRunSummary();
+  const saved = game.storage.get("canva-war-save");
+  const points = game.getSaveData().progression.points;
+  assert.equal(summary.score, game.getLastSettlement().finalScore);
+  assert.equal(summary.pointsEarned, game.getLastSettlement().points);
+  assert.equal(summary.totalPoints, points);
+  assert.equal(summary.weaponB, "Scatter");
+  assert.deepEqual(Array.from(summary.combos), ["Crossfire"]);
+  assert.equal(game.getBattlefieldRuntime(), null);
+  assert.equal(game.getState().encounterController, null);
+  assert.equal(game.elements.resultsReturnButton.textContent, "CONTINUE");
+  game.listeners["resultsReturnButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+  assert.equal(game.elements.lastRunCard.hidden, false);
+  assert.equal(game.elements.lastRunScore.textContent, "1,200 SCORE");
+  assert.equal(game.elements.lastRunPoints.textContent, `+${summary.pointsEarned} POINTS`);
+  game.listeners["viewSummaryButton:click"]();
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.elements.resultsReturnButton.textContent, "BACK TO HUB");
+  game.update(100);
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.getLastRunSummary(), summary);
+  assert.equal(game.getBattlefieldRuntime(), null);
+  assert.equal(game.storage.get("canva-war-save"), saved);
+  assert.equal(game.getSaveData().progression.points, points);
+  game.listeners["resultsReturnButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+  const reloaded = loadGame({ "canva-war-save": saved });
+  assert.equal(reloaded.getLastRunSummary(), null);
+  assert.equal(reloaded.elements.lastRunCard.hidden, true);
+  assert.equal(JSON.parse(saved).lastRunSummary, undefined);
+});
+
+test("Death Results use current-run settlement, wait for return, and retain no combat state", () => {
+  const game = loadGame(); startGame(game);
+  game.settlement.awardScore(game.getRunSettlementState(), "enemyKill", 1500);
+  game.takeDamage(game.player.hp, "normal");
+  const summary = game.getLastRunSummary();
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(summary.endReason, "death");
+  assert.equal(summary.score, 1500);
+  assert.equal(summary.pointsEarned, game.getLastSettlement().points);
+  assert.equal(game.elements.resultsReturnButton.textContent, "RETURN TO HUB");
+  assert.match(game.elements.resultsProgress.textContent, /^REACHED STAGE 1/);
+  game.update(100);
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.getBattlefieldRuntime(), null);
+  assert.equal(game.getState().bossRuntime, null);
+  assert.equal(game.enemies.length + game.bullets.length + game.hazards.length, 0);
+  game.listeners["resultsReturnButton:click"]();
+  assert.equal(game.getCurrentView(), "hub");
+});
+
+test("Abandon Results show only secured Score and progress, including the no-checkpoint zero", () => {
+  const secured = loadGame(); startGame(secured);
+  secured.settlement.awardScore(secured.getRunSettlementState(), "enemyKill", 900);
+  finishWave(secured);
+  const checkpoint = secured.getRunSettlementState().securedCheckpoint;
+  secured.settlement.awardScore(secured.getRunSettlementState(), "enemyKill", 10000);
+  secured.openAbandon(); secured.abandonRun();
+  assert.equal(secured.getCurrentView(), "results");
+  assert.equal(secured.getLastRunSummary().score, checkpoint.score);
+  assert.equal(secured.getLastRunSummary().pointsEarned, secured.getLastSettlement().points);
+  assert.equal(secured.elements.resultsScore.textContent, "900");
+  assert.match(secured.elements.resultsProgress.textContent, /REWARDS SECURED THROUGH STAGE 1 · WAVE 1 CLEARED/);
+  checkpoint.score = 99999;
+  assert.equal(secured.getLastRunSummary().score, 900);
+  secured.update(100);
+  assert.equal(secured.getCurrentView(), "results");
+
+  const early = loadGame(); startGame(early);
+  early.settlement.awardScore(early.getRunSettlementState(), "enemyKill", 1000);
+  const beforePoints = early.getSaveData().progression.points;
+  early.openAbandon(); early.abandonRun();
+  assert.equal(early.getLastSettlement(), null);
+  assert.equal(early.getLastRunSummary().score, 0);
+  assert.equal(early.getLastRunSummary().pointsEarned, 0);
+  assert.equal(early.getSaveData().progression.points, beforePoints);
+  assert.equal(early.elements.resultsProgress.textContent, "NO SECURED CHECKPOINT");
+  assert.equal(early.elements.resultsScore.textContent, "0");
+  assert.equal(early.elements.resultsPoints.textContent, "+0");
+  early.listeners["resultsReturnButton:click"]();
+  early.startGameplay(); early.takeDamage(early.player.hp, "normal");
+  assert.equal(early.getLastRunSummary().endReason, "death");
+  early.listeners["resultsReturnButton:click"]();
+  assert.equal(early.elements.lastRunOutcome.textContent, "DEFEAT");
 });
 
 test("Cyclone full sweep damages each target once and Blade Dance changes cadence", () => {
@@ -2999,6 +3097,8 @@ test("Battlefield lifetime follows the Run and Hub cleanup removes transient wor
   game.listeners["backToHubButton:click"]();
   game.listeners["confirmAbandonButton:click"]();
 
+  assert.equal(game.getCurrentView(), "results");
+  game.listeners["resultsReturnButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
   assert.equal(game.getBattlefieldRuntime(), null);
   assert.equal(game.enemies.length, 0);
@@ -3434,7 +3534,8 @@ test("Burst fires exactly three deterministic shots and pending shots clean up o
   game.handlePlayerEnemyCollisions();
   assert.equal(game.getState().isGameOver, true);
   assert.equal(game.weaponRuntime.burstShotsRemaining, 0);
-  game.listeners.keydown({ key: "r", repeat: false });
+  game.listeners["resultsReturnButton:click"]();
+  game.startGameplay();
   assert.equal(game.weaponSlots.length, 1);
   assert.equal(game.weapon.id, "starter");
   assert.equal(game.weaponRuntime.burstShotsRemaining, 0);

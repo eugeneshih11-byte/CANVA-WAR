@@ -18,6 +18,8 @@ const audioMuteButton = document.getElementById("audioMuteButton");
 const masterVolume = document.getElementById("masterVolume");
 const sfxVolume = document.getElementById("sfxVolume");
 const hubView = document.getElementById("hubView");
+const resultsView = document.getElementById("resultsView");
+const resultsReturnButton = document.getElementById("resultsReturnButton");
 const shopView = document.getElementById("shopView");
 const armoryView = document.getElementById("armoryView");
 const equipmentView = document.getElementById("equipmentView");
@@ -67,12 +69,11 @@ const slotARow = document.getElementById("slotARow");
 const slotBRow = document.getElementById("slotBRow");
 const deployablesSection = document.getElementById("deployablesSection");
 const playtestHudTools = document.getElementById("playtestHudTools");
-const terminalActions = document.getElementById("terminalActions");
-const terminalBackToHubButton = document.getElementById("terminalBackToHubButton");
 const playtestBuildDemoButton = document.getElementById("playtestBuildDemoButton");
 const playtestWaveComingButton = document.getElementById("playtestWaveComingButton");
 const APP_VIEWS = Object.freeze({
   HUB: "hub",
+  RESULTS: "results",
   SHOP: "shop",
   ARMORY: "armory",
   EQUIPMENT: "equipment",
@@ -85,6 +86,7 @@ const APP_VIEWS = Object.freeze({
 });
 const appViews = Object.freeze({
   [APP_VIEWS.HUB]: hubView,
+  [APP_VIEWS.RESULTS]: resultsView,
   [APP_VIEWS.SHOP]: shopView,
   [APP_VIEWS.ARMORY]: armoryView,
   [APP_VIEWS.EQUIPMENT]: equipmentView,
@@ -96,7 +98,6 @@ const appViews = Object.freeze({
   [APP_VIEWS.GAME]: gameView
 });
 let currentView = APP_VIEWS.HUB;
-let returnToHubAfterAbandon = false;
 const { RUN_END_REASONS, SCORE_TYPES, createRunSettlementState, awardScore, selectSettlementState, calculateSettlement } = RunSettlement;
 const activeStages = Encounters.getStagesForSearch(globalThis.location?.search || "");
 
@@ -258,7 +259,7 @@ let isBuildDetailOpen = false;
 let isPauseOpen = false;
 let comboNotificationTimer = 0;
 let victoryPresentationTimer = 0;
-const VICTORY_PRESENTATION_DURATION = 3.5;
+const VICTORY_RESULTS_AUTO_RETURN_SECONDS = 6;
 const enemyStats = Object.fromEntries(Object.entries(Encounters.ENEMIES)
   .map(([type, definition]) => [type, definition.stats]));
 const enemyColors = {
@@ -739,13 +740,14 @@ function takeDamage(amount, enemyType) {
   if (player.hp <= 0) {
     runPhase = RUN_PHASES.RUN_DEAD;
     isGameOver = true;
-    settleRun(RUN_END_REASONS.DEATH);
+    const settlement = settleRun(RUN_END_REASONS.DEATH);
     EnemyBehaviors.clearTransient(enemies, hazards);
     resetHazardDamageRuntime();
     cancelPendingContinuousSpawn();
     clearIntroductionTransient();
     clearWeaponActions();
     audioManager.play("death");
+    presentRunResult(RUN_END_REASONS.DEATH, settlement);
   }
 }
 function openPause() {
@@ -777,15 +779,13 @@ function openAbandon() {
 resumeButton.addEventListener("click", closePause);
 function closeAbandon() {
   isAbandonConfirmOpen = false;
-  returnToHubAfterAbandon = false;
   abandonOverlay.hidden = true;
   clearInput();
 }
 function abandonRun() {
   if (!isAbandonConfirmOpen) return;
-  const shouldReturnToHub = returnToHubAfterAbandon;
   closeAbandon();
-  settleRun(RUN_END_REASONS.ABANDON);
+  const settlement = settleRun(RUN_END_REASONS.ABANDON);
   isAbandoned = true;
   bullets.length = 0;
   clearWeaponActions();
@@ -793,7 +793,7 @@ function abandonRun() {
   resetHazardDamageRuntime();
   cancelPendingContinuousSpawn();
   clearIntroductionTransient();
-  if (shouldReturnToHub) showView(APP_VIEWS.HUB);
+  presentRunResult(RUN_END_REASONS.ABANDON, settlement);
 }
 document.getElementById("continueButton").addEventListener("click", closeAbandon);
 document.getElementById("confirmAbandonButton").addEventListener("click", abandonRun);
@@ -806,6 +806,8 @@ let score = 0;
 let runSettlementState = createRunSettlementState();
 let lastSettlement = null;
 let hasSettledRun = false;
+let lastRunSummary = null;
+let resultsReplay = false;
 let level = 1;
 let xp = 0;
 let previousXpRequirement = 3;
@@ -829,7 +831,16 @@ function renderMetaView(view) {
   if (view === APP_VIEWS.HUB) {
     const hubPoints = document.getElementById("hubPoints");
     if (hubPoints) hubPoints.textContent = saveData.progression.points;
+    const card = document.getElementById("lastRunCard");
+    card.hidden = !lastRunSummary;
+    if (lastRunSummary) {
+      document.getElementById("lastRunOutcome").textContent = lastRunSummary.outcome;
+      document.getElementById("lastRunProgress").textContent = lastRunSummary.progressLabel;
+      document.getElementById("lastRunScore").textContent = `${formatResultNumber(lastRunSummary.score)} SCORE`;
+      document.getElementById("lastRunPoints").textContent = `+${formatResultNumber(lastRunSummary.pointsEarned)} POINTS`;
+    }
   }
+  if (view === APP_VIEWS.RESULTS) renderResults();
   if (view === APP_VIEWS.SHOP) {
     document.getElementById("shopPoints").textContent = saveData.progression.points;
     renderShop();
@@ -845,6 +856,10 @@ function renderMetaView(view) {
 function showView(view) {
   if (!appViews[view]) return false;
   clearInput();
+  if (view === APP_VIEWS.RESULTS) {
+    isGameStarted = false;
+    clearBattlefieldRuntime();
+  }
   Object.entries(appViews).forEach(([id, element]) => { element.hidden = id !== view; });
   currentView = view;
   renderMetaView(view);
@@ -853,6 +868,9 @@ function showView(view) {
     pauseOverlay.hidden = true;
     isGameStarted = false;
     clearBattlefieldRuntime();
+  }
+  if (view === APP_VIEWS.RESULTS) {
+    document.getElementById("resultsOutcome").focus?.();
   }
   if (view === APP_VIEWS.GAME) resizeCanvasDisplay();
   return true;
@@ -864,13 +882,84 @@ function hasActiveRun() {
 
 function requestHub() {
   if (currentView !== APP_VIEWS.GAME || !hasActiveRun()) return showView(APP_VIEWS.HUB);
-  returnToHubAfterAbandon = true;
-  if (!openAbandon()) {
-    returnToHubAfterAbandon = false;
-    return false;
-  }
-  return true;
+  return openAbandon();
 }
+
+function formatResultNumber(value) { return Number(value).toLocaleString("en-US"); }
+
+function resultProgressLabel(endReason, progress) {
+  if (!progress) return "NO SECURED CHECKPOINT";
+  const stage = `STAGE ${progress.stage}`;
+  if (endReason === RUN_END_REASONS.VICTORY || progress.completedStages > 0) return `${stage} · BOSS DEFEATED`;
+  if (progress.completedBossEncounters > 0) return `${stage} · BOSS DEFEATED`;
+  if (endReason === RUN_END_REASONS.ABANDON) return `${stage} · WAVE ${progress.completedWaves} CLEARED`;
+  if (progress.currentEncounter?.type === "boss") return `${stage} · BOSS`;
+  return `${stage} · WAVE ${progress.completedWaves + 1}`;
+}
+
+function createRunResultSummary(endReason, settlement) {
+  const progress = settlement?.finalProgress;
+  const progressDetail = resultProgressLabel(endReason, progress);
+  const prefix = endReason === RUN_END_REASONS.ABANDON ? "REWARDS SECURED THROUGH "
+    : endReason === RUN_END_REASONS.DEATH ? "REACHED " : "";
+  return Object.freeze({
+    endReason,
+    outcome: endReason === RUN_END_REASONS.VICTORY ? "VICTORY"
+      : endReason === RUN_END_REASONS.DEATH ? "DEFEAT" : "RUN ABANDONED",
+    progressLabel: progress ? `${prefix}${progressDetail}` : progressDetail,
+    score: settlement?.finalScore ?? 0,
+    pointsEarned: settlement?.points ?? 0,
+    totalPoints: saveData.progression.points,
+    weaponA: Weapons.DEFINITIONS[weaponSlots[0]?.weaponId]?.name || "—",
+    weaponB: Weapons.DEFINITIONS[weaponSlots[1]?.weaponId]?.name || "—",
+    equipment: Object.freeze(CanvaWarEquipment.SLOTS.map(slot =>
+      CanvaWarEquipment.EQUIPMENT[equipmentRuntime.equipped[slot]]?.name).filter(Boolean)),
+    combos: Object.freeze(buildState.discoveredCombos.map(id => RunBuild.COMBOS[id]?.name).filter(Boolean))
+  });
+}
+
+function renderResults() {
+  const summary = lastRunSummary;
+  if (!summary) return;
+  const values = {
+    resultsOutcome: summary.outcome, resultsProgress: summary.progressLabel,
+    resultsScore: formatResultNumber(summary.score),
+    resultsPoints: `+${formatResultNumber(summary.pointsEarned)}`,
+    resultsTotalPoints: formatResultNumber(summary.totalPoints),
+    resultsWeaponA: summary.weaponA, resultsWeaponB: summary.weaponB,
+    resultsEquipment: summary.equipment.join(" · ") || "None",
+    resultsCombos: summary.combos.join(" · ") || "No Combos discovered this Run"
+  };
+  for (const [id, value] of Object.entries(values)) document.getElementById(id).textContent = value;
+  resultsReturnButton.textContent = resultsReplay ? "BACK TO HUB"
+    : summary.endReason === RUN_END_REASONS.VICTORY ? "CONTINUE" : "RETURN TO HUB";
+  renderResultsCountdown();
+}
+
+function renderResultsCountdown() {
+  document.getElementById("resultsCountdown").textContent = !resultsReplay &&
+    lastRunSummary?.endReason === RUN_END_REASONS.VICTORY
+    ? `Returning to Hub in ${Math.ceil(Math.max(0, VICTORY_RESULTS_AUTO_RETURN_SECONDS - victoryPresentationTimer))}s`
+    : "";
+}
+
+function presentRunResult(endReason, settlement = settleRun(endReason)) {
+  lastRunSummary = createRunResultSummary(endReason, settlement);
+  resultsReplay = false;
+  victoryPresentationTimer = 0;
+  showView(APP_VIEWS.RESULTS);
+}
+
+function openLastRunSummary() {
+  if (!lastRunSummary || currentView !== APP_VIEWS.HUB) return;
+  resultsReplay = true;
+  showView(APP_VIEWS.RESULTS);
+}
+
+resultsReturnButton.addEventListener("click", () => {
+  if (currentView === APP_VIEWS.RESULTS) showView(APP_VIEWS.HUB);
+});
+document.getElementById("viewSummaryButton").addEventListener("click", openLastRunSummary);
 
 function startGameplay() {
   audioManager.unlock();
@@ -1159,7 +1248,6 @@ backToHubButton.addEventListener("click", () => {
   closePause();
   requestHub();
 });
-terminalBackToHubButton.addEventListener("click", requestHub);
 buildDetailButton?.addEventListener("click", () => openBuildDetail());
 buildDetailClose?.addEventListener("click", () => closeBuildDetail());
 if (playtestBuildDemoButton) {
@@ -1761,7 +1849,6 @@ function resetGame() {
   upgradeChoices.textContent = "";
   if (buildDetailOverlay) buildDetailOverlay.hidden = true;
   if (pauseOverlay) pauseOverlay.hidden = true;
-  if (terminalActions) terminalActions.hidden = true;
   if (comboNotification) comboNotification.hidden = true;
   upgradeRng = createUpgradeRng();
   clearWeaponActions({ ready: true });
@@ -1910,19 +1997,19 @@ function updateContinuousEncounter(deltaTime) {
 }
 
 function updateVictoryPresentation(deltaTime) {
-  if (!isVictory || currentView !== APP_VIEWS.GAME) return false;
+  if (currentView !== APP_VIEWS.RESULTS || resultsReplay ||
+      lastRunSummary?.endReason !== RUN_END_REASONS.VICTORY) return false;
   victoryPresentationTimer += Math.max(0, Number.isFinite(deltaTime) ? deltaTime : 0);
-  if (victoryPresentationTimer + 1e-9 < VICTORY_PRESENTATION_DURATION) return false;
+  renderResultsCountdown();
+  if (victoryPresentationTimer + 1e-9 < VICTORY_RESULTS_AUTO_RETURN_SECONDS) return false;
   showView(APP_VIEWS.HUB);
   return true;
 }
 
 function update(deltaTime) {
+  if (currentView === APP_VIEWS.RESULTS) return updateVictoryPresentation(deltaTime);
   if (currentView !== APP_VIEWS.GAME || !isGameStarted) return;
-  if (isVictory) {
-    updateVictoryPresentation(deltaTime);
-    return;
-  }
+  if (isVictory) return;
   if (isGameOver || isChoosingUpgrade || isAbandonConfirmOpen || isBuildDetailOpen || isPauseOpen || isAbandoned) {
     return;
   }
@@ -1941,8 +2028,7 @@ function update(deltaTime) {
       clearIntroductionTransient();
       runPhase = RUN_PHASES.RUN_VICTORY;
       isVictory = true;
-      settleRun(RUN_END_REASONS.VICTORY);
-      victoryPresentationTimer = 0;
+      presentRunResult(RUN_END_REASONS.VICTORY);
       audioManager.play("victory");
     }
     return;
@@ -2714,6 +2800,7 @@ function settleRun(endReason) {
 
   const settlementState = selectSettlementState(runSettlementState, endReason);
   if (!settlementState) {
+    hasSettledRun = true;
     observeRunEnd(endReason, null, null);
     return null;
   }
@@ -4174,7 +4261,6 @@ function updateArenaPresentation() {
   const showIntroduction = runPhase === RUN_PHASES.INTRODUCTION_ACTIVE && currentEnemyIntroduction &&
     !isGameOver && !isVictory && !isAbandoned;
   enemyIntroduction.hidden = !showIntroduction;
-  terminalActions.hidden = !isGameOver && !isVictory && !isAbandoned;
   if (showIntroduction) {
     enemyIntroductionName.textContent = currentEnemyIntroduction.name;
     enemyIntroductionRole.textContent = currentEnemyIntroduction.role;
@@ -4344,8 +4430,8 @@ function gameLoop(timestamp) {
   const deltaTime = lastTime === null ? 0 : (timestamp - lastTime) / 1000;
   lastTime = timestamp;
 
+  if (currentView === APP_VIEWS.GAME || currentView === APP_VIEWS.RESULTS) update(deltaTime);
   if (currentView === APP_VIEWS.GAME) {
-    update(deltaTime);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#7dd3fc";
     ctx.fillRect(0, 0, canvas.width, canvas.height);

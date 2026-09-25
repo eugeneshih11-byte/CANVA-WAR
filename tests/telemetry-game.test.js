@@ -1248,7 +1248,8 @@ test("completed Run snapshots and exported JSON remain stable through New Runs",
   const exported = lastRun(game);
   exported.finalPlayerHp = 999;
   exported.encounters[0].analysis.expectedClearTime = 999;
-  game.listeners.keydown({ key: "r" });
+  game.listeners["resultsReturnButton:click"]();
+  game.start();
   game.presentUpgradeChoices(["heavy-shot", "rapid-fire", "vitality"]);
   game.chooseUpgrade("1");
   assert.equal(game.weapon.damage, 3);

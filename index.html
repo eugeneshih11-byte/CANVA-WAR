@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260921-equipment-v1-1">
+  <link rel="stylesheet" href="style.css?v=20260925-ui-4a-results">
 </head>
 <body>
   <main class="app">
@@ -26,6 +26,42 @@
             <span id="testPointsStatus" role="status"></span>
           </div>
         </nav>
+        <aside id="lastRunCard" class="last-run-card" aria-labelledby="lastRunHeading" hidden>
+          <p id="lastRunHeading" class="menu-kicker">LAST RUN</p>
+          <strong id="lastRunOutcome"></strong>
+          <span id="lastRunProgress"></span>
+          <div class="last-run-totals"><span id="lastRunScore"></span><span id="lastRunPoints"></span></div>
+          <button id="viewSummaryButton" type="button">VIEW SUMMARY</button>
+        </aside>
+      </div>
+    </section>
+
+    <section id="resultsView" class="app-view results-view" aria-labelledby="resultsOutcome" hidden>
+      <div class="results-panel">
+        <header class="results-heading">
+          <p class="menu-kicker">RUN RESULTS</p>
+          <h1 id="resultsOutcome" tabindex="-1"></h1>
+          <p id="resultsProgress"></p>
+        </header>
+        <div class="results-totals" aria-label="Settlement">
+          <div><span>RUN SCORE</span><strong id="resultsScore"></strong></div>
+          <div><span>POINTS EARNED</span><strong id="resultsPoints"></strong></div>
+          <div><span>TOTAL POINTS</span><strong id="resultsTotalPoints"></strong></div>
+        </div>
+        <div class="results-recap">
+          <section aria-labelledby="resultsLoadoutHeading">
+            <h2 id="resultsLoadoutHeading">LOADOUT</h2>
+            <dl><dt>WEAPON A</dt><dd id="resultsWeaponA"></dd><dt>WEAPON B</dt><dd id="resultsWeaponB"></dd><dt>EQUIPMENT</dt><dd id="resultsEquipment"></dd></dl>
+          </section>
+          <section aria-labelledby="resultsDiscoveriesHeading">
+            <h2 id="resultsDiscoveriesHeading">DISCOVERIES</h2>
+            <p id="resultsCombos"></p>
+          </section>
+        </div>
+        <footer class="results-actions">
+          <span id="resultsCountdown" role="status"></span>
+          <button id="resultsReturnButton" type="button"></button>
+        </footer>
       </div>
     </section>
 
@@ -195,9 +231,6 @@
                 <button id="backToHubButton" class="pause-hub" type="button">BACK TO HUB</button>
               </div>
             </div>
-            <div id="terminalActions" class="terminal-actions" hidden>
-              <button id="terminalBackToHubButton" type="button">BACK TO HUB</button>
-            </div>
             <div id="comboNotification" class="combo-notification" role="status" hidden></div>
           </div>
         </section>
@@ -234,20 +267,20 @@
     </section>
   </main>
 
-  <script src="settlement.js?v=20260921-equipment-v1-1"></script>
-  <script src="battlefields.js?v=20260921-equipment-v1-1"></script>
-  <script src="encounters.js?v=20260921-equipment-v1-1"></script>
-  <script src="continuous-encounter.js?v=20260921-equipment-v1-1"></script>
-  <script src="behaviors.js?v=20260921-equipment-v1-1"></script>
-  <script src="weapons.js?v=20260921-equipment-v1-1"></script>
-  <script src="build.js?v=20260921-equipment-v1-1"></script>
-  <script src="equipment.js?v=20260921-equipment-v1-1"></script>
-  <script src="layout.js?v=20260921-equipment-v1-1"></script>
-  <script src="audio.js?v=20260921-equipment-v1-1"></script>
-  <script src="enemy-discovery.js?v=20260921-equipment-v1-1"></script>
-  <script src="telemetry.js?v=20260921-equipment-v1-1"></script>
-  <script src="playtest-bridge.js?v=20260921-equipment-v1-1"></script>
-  <script src="telemetry-ui.js?v=20260921-equipment-v1-1"></script>
-  <script src="game.js?v=20260921-equipment-v1-1"></script>
+  <script src="settlement.js?v=20260925-ui-4a-results"></script>
+  <script src="battlefields.js?v=20260925-ui-4a-results"></script>
+  <script src="encounters.js?v=20260925-ui-4a-results"></script>
+  <script src="continuous-encounter.js?v=20260925-ui-4a-results"></script>
+  <script src="behaviors.js?v=20260925-ui-4a-results"></script>
+  <script src="weapons.js?v=20260925-ui-4a-results"></script>
+  <script src="build.js?v=20260925-ui-4a-results"></script>
+  <script src="equipment.js?v=20260925-ui-4a-results"></script>
+  <script src="layout.js?v=20260925-ui-4a-results"></script>
+  <script src="audio.js?v=20260925-ui-4a-results"></script>
+  <script src="enemy-discovery.js?v=20260925-ui-4a-results"></script>
+  <script src="telemetry.js?v=20260925-ui-4a-results"></script>
+  <script src="playtest-bridge.js?v=20260925-ui-4a-results"></script>
+  <script src="telemetry-ui.js?v=20260925-ui-4a-results"></script>
+  <script src="game.js?v=20260925-ui-4a-results"></script>
 </body>
 </html>
