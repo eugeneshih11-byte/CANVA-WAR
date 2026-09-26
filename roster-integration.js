@@ -1,4 +1,4 @@
-// Playtest-only adapter between the pure roster planner and Stage 1 eligibility.
+// Playtest-only adapter between the pure roster planner and Stage eligibility.
 (function (global) {
   class RosterIntegrationError extends Error {
     constructor(code, reason, details = {}) {
@@ -42,6 +42,11 @@
     ]
   });
 
+  // Explicitly test-only content. The live game still has one authored Stage and Boss.
+  const THREE_STAGE_TECHNICAL_ENEMIES = freeze(["normal", "fast", "tank", "interceptor",
+    "denier", "support", "gunner", "artillery", "trapper", "tether"]);
+  const THREE_STAGE_TECHNICAL_RUN_ID = "run-1-three-stage-technical";
+
   function isEnabled(search = "") {
     try {
       const params = new URLSearchParams(search);
@@ -60,6 +65,13 @@
     try {
       const params = new URLSearchParams(search);
       return isMultiStageEnabled(search) && params.get("stageReward") === "1";
+    } catch { return false; }
+  }
+
+  function isThreeStageEnabled(search = "") {
+    try {
+      return isStageRewardEnabled(search) &&
+        new URLSearchParams(search).get("threeStage") === "1";
     } catch { return false; }
   }
 
@@ -95,6 +107,43 @@
       id: stageTwoId,
       technicalOnly: true
     }]);
+  }
+
+  function createThreeStageTechnicalFixture(stageOneDefinition, runDefinitions) {
+    if (!stageOneDefinition || !runDefinitions?.createRegistry) {
+      fail("MISSING_THREE_STAGE_DEFINITION", "three-Stage technical definitions are unavailable");
+    }
+    const runtimeStages = freeze([stageOneDefinition,
+      { ...stageOneDefinition, id: "stage-2-technical", technicalOnly: true },
+      { ...stageOneDefinition, id: "stage-3-technical", technicalOnly: true }]);
+    const stages = runtimeStages.map((definition, index) => ({
+      id: definition.id, battlefieldId: definition.battlefieldId, bossId: definition.boss,
+      waveCount: definition.waveCount, enemyScaling: definition.enemyScaling,
+      mechanics: definition.mechanics,
+      eligibleEnemyIds: index === 0 ? EXPERIMENT.stages[0].eligibleEnemyIds
+        : THREE_STAGE_TECHNICAL_ENEMIES,
+      minRosterSize: index === 0 ? 3 : 4, maxRosterSize: index === 0 ? 3 : 4,
+      progressiveWaves: true, minimumWaveRosterSize: index === 0 ? 2 : 4
+    }));
+    const registry = runDefinitions.createRegistry({
+      runs: [{ id: THREE_STAGE_TECHNICAL_RUN_ID, version: "1",
+        stageIds: stages.map(stage => stage.id), eligibleEnemyIds: THREE_STAGE_TECHNICAL_ENEMIES,
+        rosterSize: 7, strictGlobalSubset: true, requireCoverage: true }],
+      stages
+    });
+    return freeze({ runId: THREE_STAGE_TECHNICAL_RUN_ID, registry, runtimeStages });
+  }
+
+  function createThreeStageTechnicalPlan({ fixture, catalog, battlefields, bosses,
+      continuous, planner, runDefinitions, seed } = {}) {
+    if (!fixture || !runDefinitions?.preflightAttempt) {
+      fail("MISSING_THREE_STAGE_DEFINITION", "three-Stage technical preflight is unavailable");
+    }
+    const { plan } = runDefinitions.preflightAttempt({ registry: fixture.registry,
+      runId: fixture.runId, catalog, battlefields, bosses, continuous, planner, seed });
+    fixture.runtimeStages.forEach(definition =>
+      validatePlannedStage(plan, definition, catalog, continuous));
+    return plan;
   }
 
   function validateDefinition(type, definition, continuous) {
@@ -209,8 +258,9 @@
   }
 
   const api = Object.freeze({ EXPERIMENT, MULTI_STAGE_EXPERIMENT, RosterIntegrationError,
-    isEnabled, isMultiStageEnabled, isStageRewardEnabled, isSurvivabilityEnabled,
-    deriveStageSeed, createTechnicalStages,
+    isEnabled, isMultiStageEnabled, isStageRewardEnabled, isThreeStageEnabled,
+    isSurvivabilityEnabled, deriveStageSeed, createTechnicalStages,
+    createThreeStageTechnicalFixture, createThreeStageTechnicalPlan,
     createAttemptPlan, stagePlan, waveEligibility });
   global.RosterIntegration = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

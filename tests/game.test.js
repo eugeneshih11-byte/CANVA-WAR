@@ -14,6 +14,7 @@ const equipmentSource = fs.readFileSync(path.join(__dirname, "..", "equipment.js
 const discoverySource = fs.readFileSync(path.join(__dirname, "..", "enemy-discovery.js"), "utf8");
 const telemetrySource = fs.readFileSync(path.join(__dirname, "..", "telemetry.js"), "utf8");
 const rosterPlannerSource = fs.readFileSync(path.join(__dirname, "..", "roster-planner.js"), "utf8");
+const runDefinitionsSource = fs.readFileSync(path.join(__dirname, "..", "run-definitions.js"), "utf8");
 const rosterIntegrationSource = fs.readFileSync(path.join(__dirname, "..", "roster-integration.js"), "utf8");
 const layoutPath = path.join(__dirname, "..", "layout.js");
 const layoutSource = fs.existsSync(layoutPath) ? fs.readFileSync(layoutPath, "utf8") : "";
@@ -54,6 +55,7 @@ globalThis.__gameTest = {
   getActiveStages() { return activeStages; },
   isMultiStagePlaytest,
   isStageRewardPlaytest,
+  isThreeStagePlaytest,
   isSurvivabilityPlaytest,
   getPlaytestSurvivabilityEnabled() { return playtestSurvivabilityEnabled; },
   getPlaytestSurvivabilityUsed() { return playtestSurvivabilityUsed; },
@@ -329,6 +331,7 @@ function loadGame(initialStorage = {}, options = {}) {
     stageRewardTitle: createElement("stageRewardTitle"),
     stageRewardContext: createElement("stageRewardContext"),
     stageRewardDescription: createElement("stageRewardDescription"),
+    stageRewardContinueHint: createElement("stageRewardContinueHint"),
     stageRewardCards: createElement("stageRewardCards"),
     stageRewardError: createElement("stageRewardError"),
     resultsView: createElement("resultsView"),
@@ -514,6 +517,7 @@ function loadGame(initialStorage = {}, options = {}) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "encounters.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "continuous-encounter.js"), "utf8"), context);
   vm.runInContext(rosterPlannerSource, context, { filename: "roster-planner.js" });
+  vm.runInContext(runDefinitionsSource, context, { filename: "run-definitions.js" });
   vm.runInContext(rosterIntegrationSource, context, { filename: "roster-integration.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "behaviors.js"), "utf8"), context);
   vm.runInContext(weaponsSource, context, { filename: "weapons.js" });
@@ -558,6 +562,22 @@ function enterTechnicalStageTwo(game) {
   assert.equal(game.getState().runPhase, "NEXT_STAGE_ENTER");
   game.update(0);
   assert.equal(game.getState().stageIndex, 1);
+}
+
+const threeStageSearch = "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&threeStage=1&battlefieldSeed=785540978";
+
+function enterNextRewardedTechnicalStage(game, rewardId) {
+  clearTechnicalBoss(game);
+  game.update(game.encounters.CONFIG.stageClear);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  game.update(0);
+  assert.equal(game.getCurrentView(), "stageReward");
+  assert.equal(game.elements.stageRewardContinueHint.textContent,
+    `Choose one effect to continue to Stage ${game.getState().stageIndex + 2}.`);
+  assert.equal(game.chooseStageReward(rewardId), true);
+  assert.equal(game.chooseStageReward(rewardId), false, "the same reward cannot be applied twice");
+  game.update(0);
+  assert.equal(game.getCurrentView(), "game");
 }
 
 function makeBoss(overrides = {}) {
@@ -1029,10 +1049,10 @@ function testInitialPageMarkup() {
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
-  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "roster-planner.js", "roster-integration.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
+  assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "roster-planner.js", "run-definitions.js", "roster-integration.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
     "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js", "game.js"]
-    .map(source => `${source}?v=${source === "game.js" || source === "roster-integration.js"
-      ? "20260926-c11-survivability" : "20260925-ui-4b-template"}`));
+    .map(source => `${source}?v=${["game.js", "roster-integration.js", "run-definitions.js"].includes(source)
+      ? "20260926-c2b-three-stage" : "20260925-ui-4b-template"}`));
 }
 
 function testSaveDefaultsAndRoundTrip() {
@@ -4897,6 +4917,251 @@ test("technical Stage checkpoints, Death, Abandon, and final Victory preserve se
   assert.equal(continued.storage.get("canva-war-save"), continuedSave);
   assert.equal(continued.settleRun(continued.settlement.RUN_END_REASONS.VICTORY), continuedSettlement);
   assert.equal(continued.storage.get("canva-war-save"), continuedSave);
+});
+
+test("three-Stage technical gate retains legacy modes and creates one versioned Attempt plan", () => {
+  for (const search of ["", "?playtest=1", "?playtest=1&rosterPlan=1",
+      "?playtest=1&rosterPlan=1&multiStage=1"]) {
+    const game = loadGame({}, { search: `${search}&threeStage=1&battlefieldSeed=785540978` });
+    startGame(game);
+    assert.equal(game.isThreeStagePlaytest, false, search);
+    assert.equal(game.getActiveStages().length, game.isMultiStagePlaytest ? 2 : 1);
+  }
+  const twoStage = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978" });
+  startGame(twoStage);
+  assert.equal(twoStage.isThreeStagePlaytest, false);
+  assert.equal(twoStage.getActiveStages().length, 2);
+  const Integration = require("../roster-integration.js");
+  let planningCalls = 0;
+  const game = loadGame({}, { search: threeStageSearch });
+  game.setRosterPlanGenerator(options => {
+    planningCalls++;
+    return Integration.createThreeStageTechnicalPlan(options);
+  });
+  startGame(game);
+  const plan = game.getAttemptRosterPlan();
+  const snapshot = JSON.stringify(plan);
+  const rewardRng = game.getUpgradeRngState();
+  assert.equal(planningCalls, 1);
+  assert.equal(Object.isFrozen(plan), true);
+  assert.equal(plan.definitionVersion, "1");
+  assert.equal(plan.stages.length, 3);
+  assert.deepEqual(Array.from(plan.stages, stage => stage.stageId),
+    Array.from(game.getActiveStages(), stage => stage.id));
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+    Array.from(plan.stages[0].waveEligibility[0]));
+  enterNextRewardedTechnicalStage(game, "heavy-shot");
+  assert.equal(game.getState().stageIndex, 1);
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+    Array.from(plan.stages[1].waveEligibility[0]));
+  enterNextRewardedTechnicalStage(game, "rapid-fire");
+  assert.equal(game.getState().stageIndex, 2);
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+    Array.from(plan.stages[2].waveEligibility[0]));
+  assert.equal(planningCalls, 1);
+  assert.equal(game.getAttemptRosterPlan(), plan);
+  assert.equal(JSON.stringify(plan), snapshot);
+  assert.equal(game.getUpgradeRngState(), rewardRng);
+  assert.equal(game.buildState.sharedUpgrades["heavy-shot"], 1);
+  assert.equal(game.buildState.sharedUpgrades["rapid-fire"], 1);
+  const events = game.getPlaytestTelemetry().getCurrentRun().stageEvents;
+  assert.deepEqual(Array.from(events.filter(event => event.event === "stage-reward-selected"),
+    event => event.rewardId), ["heavy-shot", "rapid-fire"]);
+  game.resetGame();
+  assert.equal(planningCalls, 2);
+  assert.notEqual(game.getAttemptRosterPlan(), plan);
+  assert.equal(JSON.stringify(game.getAttemptRosterPlan()), snapshot);
+});
+
+test("three-Stage rewarded transitions retain Attempt state and replace Stage state twice", () => {
+  const game = loadGame({}, { search: threeStageSearch });
+  startGame(game);
+  game.configureWeaponLoadout(["scatter", "piercer"]);
+  game.activateWeaponSlot(1);
+  game.setBuildState({ weaponModsByWeaponId: { scatter: { "wide-pattern": 1 } },
+    discoveredCombos: ["crossfire"] });
+  game.setEquipment({ armor: "counter-plate", boots: "kinetic-boots" });
+  assert.equal(game.equipment.onDamage(game.equipmentRuntime, 1).kind, "counter-armed");
+  game.equipment.update(game.equipmentRuntime, 0.1, 24);
+  game.player.hp = 3;
+  game.setState({ level: 4, xp: 2 });
+  game.listeners["playtestSurvivabilityButton:click"]();
+  const plan = game.getAttemptRosterPlan();
+  const equipment = JSON.stringify(game.equipmentRuntime);
+  const hp = game.player.hp;
+  const maxHp = game.player.maxHp;
+  const rewardRng = game.getUpgradeRngState();
+  for (const [stageIndex, rewardId] of [[0, "heavy-shot"], [1, "rapid-fire"]]) {
+    const battlefield = game.getBattlefieldRuntime();
+    const controller = game.getState().encounterController;
+    clearTechnicalBoss(game);
+    game.weaponSlots[0].runtime.timeUntilNextShot = 0.7 + stageIndex;
+    const cooldown = game.weaponSlots[0].runtime.timeUntilNextShot;
+    game.enemies.push(makeBehaviorEnemy(game, "normal", 980 + stageIndex));
+    game.bullets.push(makeBullet());
+    game.hazards.push({ id: 980 + stageIndex, kind: "trap", phase: "ACTIVE", remaining: 5 });
+    game.pendingLauncherEffects.push({ kind: "siege-bloom", delayRemaining: 1 });
+    game.update(game.encounters.CONFIG.stageClear);
+    game.update(0);
+    assert.equal(game.getCurrentView(), "stageReward");
+    game.update(100);
+    assert.equal(game.player.hp, hp);
+    assert.equal(JSON.stringify(game.equipmentRuntime), equipment);
+    assert.equal(game.weaponSlots[0].runtime.timeUntilNextShot, cooldown);
+    assert.equal(game.chooseStageReward(rewardId), true);
+    assert.equal(game.chooseStageReward(rewardId), false);
+    game.update(100);
+    assert.equal(game.getState().stageIndex, stageIndex + 1);
+    assert.equal(game.player.hp, hp);
+    assert.equal(game.player.maxHp, maxHp);
+    assert.equal(game.getState().level, 4);
+    assert.equal(game.getState().xp, 2);
+    assert.deepEqual(Array.from(game.weaponSlots, slot => slot.weaponId), ["scatter", "piercer"]);
+    assert.equal(game.activeWeaponSlotIndex, 1);
+    assert.equal(game.buildState.weaponModsByWeaponId.scatter["wide-pattern"], 1);
+    assert.ok(game.buildState.discoveredCombos.includes("crossfire"));
+    assert.equal(JSON.stringify(game.equipmentRuntime), equipment);
+    assert.equal(game.weaponSlots[0].runtime.timeUntilNextShot, cooldown);
+    assert.equal(game.getUpgradeRngState(), rewardRng);
+    assert.equal(game.getAttemptRosterPlan(), plan);
+    assert.notEqual(game.getBattlefieldRuntime(), battlefield);
+    assert.notEqual(game.getState().encounterController, controller);
+    assert.equal(game.getState().encounterController.waveIndex, 0);
+    assert.equal(game.enemies.length, 0);
+    assert.equal(game.bullets.length, 0);
+    assert.equal(game.hazards.length, 0);
+    assert.equal(game.pendingLauncherEffects.length, 0);
+    assert.equal(game.getState().boss, null);
+    assert.equal(game.getState().bossRuntime, null);
+    assert.equal(game.getState().stageRuntime.waveIndex, 0);
+  }
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+});
+
+test("an illegal second Stage Reward blocks Stage 3 without changing the checkpoint", () => {
+  const game = loadGame({}, { search: threeStageSearch });
+  startGame(game);
+  enterNextRewardedTechnicalStage(game, "heavy-shot");
+  const plan = game.getAttemptRosterPlan();
+  clearTechnicalBoss(game);
+  const checkpoint = JSON.stringify(game.getRunSettlementState().securedCheckpoint);
+  game.update(game.encounters.CONFIG.stageClear);
+  game.update(0);
+  assert.equal(game.getCurrentView(), "stageReward");
+  const offered = game.getStageRewardTestChoices().map(reward => reward.id);
+  game.setBuildState({ sharedUpgrades: { "heavy-shot": 10, "rapid-fire": 10,
+    vitality: 10, "swift-feet": 10 } });
+  assert.equal(game.chooseStageReward(offered[0]), false);
+  assert.match(game.elements.stageRewardError.textContent, /Stage 3 is blocked/);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  assert.equal(game.getState().stageIndex, 1);
+  assert.equal(game.getCurrentView(), "stageReward");
+  assert.equal(game.getAttemptRosterPlan(), plan);
+  assert.equal(JSON.stringify(game.getRunSettlementState().securedCheckpoint), checkpoint);
+});
+
+test("every three-Stage technical Wave spawns only its planned types", () => {
+  const game = loadGame({}, { search: threeStageSearch });
+  startGame(game);
+  const plan = game.getAttemptRosterPlan();
+  for (let stageIndex = 0; stageIndex < 3; stageIndex++) {
+    const stage = plan.stages[stageIndex];
+    assert.equal(game.getState().stageRuntime.definition.id, stage.stageId);
+    for (let waveIndex = 0; waveIndex < stage.waveEligibility.length; waveIndex++) {
+      game.enemies.length = 0;
+      for (let frame = 0; frame < 240; frame++) game.updateContinuousEncounter(0.1);
+      const observed = [...new Set(game.enemies.map(enemy => enemy.type))];
+      const eligible = stage.waveEligibility[waveIndex];
+      assert.ok(observed.length > 0, `${stage.stageId} Wave ${waveIndex + 1} should spawn`);
+      assert.ok(observed.every(type => eligible.includes(type)),
+        `${stage.stageId} Wave ${waveIndex + 1}: ${observed.join(", ")}`);
+      assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes), Array.from(eligible));
+      if (waveIndex + 1 < stage.waveEligibility.length) {
+        game.handleLogicalWaveComplete({ projectedFill: 0 });
+      }
+    }
+    if (stageIndex < 2) enterNextRewardedTechnicalStage(game,
+      stageIndex === 0 ? "heavy-shot" : "rapid-fire");
+  }
+  assert.equal(game.getAttemptRosterPlan(), plan);
+});
+
+test("three-Stage technical Death takes priority and Abandon uses the latest checkpoint", () => {
+  for (const checkpointStage of [1, 2]) {
+    const game = loadGame({}, { search: threeStageSearch });
+    startGame(game);
+    game.setAwards(type => ({ type, clearScoreType: type === "boss" ? "bossKill" : "waveClear",
+      clearScore: type === "boss" ? 400 : 0, performanceBonuses: [] }));
+    enterNextRewardedTechnicalStage(game, "heavy-shot");
+    if (checkpointStage === 2) enterNextRewardedTechnicalStage(game, "rapid-fire");
+    const checkpoint = JSON.parse(JSON.stringify(game.getRunSettlementState().securedCheckpoint));
+    assert.equal(checkpoint.score, checkpointStage * 400);
+    assert.equal(checkpoint.progress.completedStages, checkpointStage);
+    const enemyType = game.getState().currentWave.eligibleEnemyTypes[0];
+    game.enemies.push(makeBehaviorEnemy(game, enemyType, 1100 + checkpointStage,
+      { x: 100, y: 100, hp: 1, maxHp: 1, countsTowardEncounterProgress: false }));
+    game.bullets.push(makeBullet({ x: 100, y: 100, damage: 1 }));
+    game.handleBulletEnemyCollisions();
+    assert.ok(game.getState().score > checkpoint.score);
+    assert.equal(game.getRunSettlementState().securedCheckpoint.score, checkpoint.score);
+    const expected = game.settlement.calculateSettlement(checkpoint);
+    game.openAbandon();
+    game.abandonRun();
+    assert.equal(game.getLastSettlement().finalScore, checkpoint.score);
+    assert.equal(game.getLastSettlement().points, expected.points);
+    assert.equal(game.getLastRunSummary().outcome, "RUN ABANDONED");
+    assert.equal(game.getSaveData().progression.highestStage, 1);
+    assert.deepEqual(Array.from(game.getSaveData().progression.defeatedBosses), []);
+  }
+  const dead = loadGame({}, { search: threeStageSearch });
+  startGame(dead);
+  dead.startBossEncounter();
+  dead.getState().boss.hp = 0;
+  dead.player.hp = 0;
+  const checkpointBefore = dead.getRunSettlementState().securedCheckpoint;
+  dead.completeBossEncounter();
+  assert.equal(dead.getState().runPhase, "BOSS_ACTIVE");
+  assert.equal(dead.getRunSettlementState().securedCheckpoint, checkpointBefore);
+  assert.equal(dead.getRunSettlementState().progress.completedStages, 0);
+  dead.update(0);
+  assert.equal(dead.getLastRunSummary().endReason, "death");
+});
+
+test("three-Stage final Boss secures once and settles TEST VICTORY without final Reward", () => {
+  const game = loadGame({}, { search: threeStageSearch });
+  startGame(game);
+  game.setAwards(type => ({ type, clearScoreType: type === "boss" ? "bossKill" : "waveClear",
+    clearScore: type === "boss" ? 400 : 0, performanceBonuses: [] }));
+  enterNextRewardedTechnicalStage(game, "heavy-shot");
+  assert.equal(game.getRunSettlementState().securedCheckpoint.score, 400);
+  enterNextRewardedTechnicalStage(game, "rapid-fire");
+  assert.equal(game.getRunSettlementState().securedCheckpoint.score, 800);
+  const runsBefore = game.getSaveData().statistics.totalRuns;
+  clearTechnicalBoss(game);
+  assert.equal(game.getRunSettlementState().securedCheckpoint.score, 1200);
+  assert.equal(game.getRunSettlementState().securedCheckpoint.progress.completedStages, 3);
+  assert.equal(game.completeBossEncounter(), undefined);
+  game.update(game.encounters.CONFIG.stageClear);
+  assert.equal(game.getCurrentView(), "results");
+  assert.equal(game.getState().isVictory, true);
+  assert.equal(game.getLastRunSummary().outcome, "TEST VICTORY");
+  assert.equal(game.getLastSettlement().finalScore, 1200);
+  assert.equal(game.getSaveData().statistics.totalRuns, runsBefore);
+  assert.deepEqual(Array.from(game.getSaveData().progression.defeatedBosses), []);
+  const settlement = game.getLastSettlement();
+  const points = game.getSaveData().progression.points;
+  game.update(0);
+  assert.equal(game.settleRun(game.settlement.RUN_END_REASONS.VICTORY), settlement);
+  assert.equal(game.getSaveData().progression.points, points);
+  const report = game.getPlaytestTelemetry().getSessionReport().runs.at(-1);
+  assert.equal(report.stageEvents.filter(event => event.event === "checkpoint-secured").length, 3);
+  assert.equal(report.stageEvents.filter(event => event.event === "stage-reward-selected").length, 2);
+  assert.equal(report.stageEvents.filter(event => event.event === "run-outcome").length, 1);
+  assert.equal(report.rosterPlan.threeStage, true);
+  assert.equal(report.rosterPlan.definitionVersion, "1");
+  game.update(6);
+  assert.equal(game.getCurrentView(), "hub");
 });
 
 test("playtest-only Build demo deterministically exercises Evolution then Combo discovery", () => {

@@ -1,8 +1,10 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../encounters.js");
+require("../battlefields.js");
 const Continuous = require("../continuous-encounter.js");
 const Planner = require("../roster-planner.js");
+const RunDefinitions = require("../run-definitions.js");
 const Integration = require("../roster-integration.js");
 
 const catalog = globalThis.Encounters.ENEMIES;
@@ -30,6 +32,37 @@ test("roster integration requires both explicit Playtest flags", () => {
   }
   assert.equal(Integration.isSurvivabilityEnabled(
     "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1"), true);
+  for (const search of ["", "?playtest=1", "?playtest=1&rosterPlan=1",
+      "?playtest=1&rosterPlan=1&multiStage=1"]) {
+    assert.equal(Integration.isThreeStageEnabled(`${search}&threeStage=1`), false);
+  }
+  assert.equal(Integration.isThreeStageEnabled(
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1"), false);
+  assert.equal(Integration.isThreeStageEnabled(
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&threeStage=1"), true);
+});
+
+test("three-Stage technical fixture uses formal registry and preflights every live Stage", () => {
+  const fixture = Integration.createThreeStageTechnicalFixture(stage, RunDefinitions);
+  const options = { fixture, catalog, battlefields: globalThis.Battlefields.DEFINITIONS,
+    bosses: globalThis.Encounters.BOSSES, continuous: Continuous, planner: Planner,
+    runDefinitions: RunDefinitions, seed: 785540978 };
+  const plan = Integration.createThreeStageTechnicalPlan(options);
+  assert.deepEqual(Integration.createThreeStageTechnicalPlan(options), plan);
+  assert.equal(fixture.registry.runs[fixture.runId].stageIds.length, 3);
+  assert.deepEqual(plan.stages.map(entry => entry.stageId),
+    fixture.runtimeStages.map(definition => definition.id));
+  assert.equal(plan.definitionVersion, "1");
+  assert.ok(plan.planId.startsWith(`${fixture.runId}@1-`));
+  assert.ok(Object.isFrozen(plan));
+  plan.stages.forEach((entry, index) => {
+    assert.equal(entry.waveEligibility.length, fixture.runtimeStages[index].waveCount);
+    entry.waveEligibility.forEach(types => assert.ok(types.every(type => entry.roster.includes(type))));
+  });
+  const incompatibleBosses = { ...options.bosses,
+    "boss-1": { ...options.bosses["boss-1"], adds: ["normal"] } };
+  assert.throws(() => Integration.createThreeStageTechnicalPlan({ ...options,
+    bosses: incompatibleBosses }), error => error.code === "UNSUPPORTED_BOSS_RUNTIME");
 });
 
 test("technical two-Stage planning validates both runtime Stages and derives stable Stage seeds", () => {

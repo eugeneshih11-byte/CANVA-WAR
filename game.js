@@ -25,6 +25,7 @@ const stageRewardView = document.getElementById("stageRewardView");
 const stageRewardTitle = document.getElementById("stageRewardTitle");
 const stageRewardContext = document.getElementById("stageRewardContext");
 const stageRewardDescription = document.getElementById("stageRewardDescription");
+const stageRewardContinueHint = document.getElementById("stageRewardContinueHint");
 const stageRewardCards = document.getElementById("stageRewardCards");
 const stageRewardError = document.getElementById("stageRewardError");
 const resultsView = document.getElementById("resultsView");
@@ -121,11 +122,16 @@ const isMultiStagePlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isMultiStageEnabled(locationSearch);
 const isStageRewardPlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isStageRewardEnabled(locationSearch);
+const isThreeStagePlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isThreeStageEnabled(locationSearch);
 const isSurvivabilityPlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isSurvivabilityEnabled(locationSearch);
 const configuredStages = Encounters.getStagesForSearch(locationSearch);
-const activeStages = isMultiStagePlaytest
-  ? RosterIntegration.createTechnicalStages(configuredStages[0]) : configuredStages;
+const threeStageTechnicalFixture = isThreeStagePlaytest
+  ? RosterIntegration.createThreeStageTechnicalFixture(configuredStages[0],
+    typeof RunDefinitions === "undefined" ? null : RunDefinitions) : null;
+const activeStages = threeStageTechnicalFixture?.runtimeStages ||
+  (isMultiStagePlaytest ? RosterIntegration.createTechnicalStages(configuredStages[0]) : configuredStages);
 
 const saveStorageKey = "canva-war-save";
 let saveData = loadSave();
@@ -268,7 +274,6 @@ let boss = null;
 let hasBossSpawned = false;
 let isBossDefeated = false;
 let bossDamageCooldown = 0;
-const bossDamageCooldownDuration = Encounters.BOSSES["boss-1"].contactCooldown;
 let buildState = RunBuild.createBuildState();
 let weapon = RunBuild.resolveWeaponStats(Weapons.STARTER, buildState);
 let playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
@@ -332,7 +337,10 @@ let pendingSpawnReservation = null;
 let attemptRosterPlan = null;
 let rosterPlanningFailure = null;
 let stageRewardSelection = null;
-let generateAttemptRosterPlan = options => RosterIntegration.createAttemptPlan(options);
+let generateAttemptRosterPlan = options => options.fixture
+  ? RosterIntegration.createThreeStageTechnicalPlan(options)
+  : RosterIntegration.createAttemptPlan(options);
+const hasNextStage = () => stageIndex + 1 < activeStages.length;
 let waveComingBannerTimer = 0;
 let bossRuntime = null;
 let intermissionTimer = 0;
@@ -641,8 +649,11 @@ function rosterPlanSummary() {
   const stage = RosterIntegration.stagePlan(attemptRosterPlan, activeDefinition.id);
   return { enabled: true, ...(isMultiStagePlaytest ? { multiStage: true } : {}),
     ...(isStageRewardPlaytest ? { stageReward: true } : {}),
+    ...(isThreeStagePlaytest ? { threeStage: true, runId: attemptRosterPlan.runId,
+      definitionVersion: attemptRosterPlan.definitionVersion } : {}),
     planId: attemptRosterPlan.planId,
-    experimentId: attemptRosterPlan.experimentId, attemptSeed: attemptRosterPlan.seed,
+    ...(attemptRosterPlan.experimentId ? { experimentId: attemptRosterPlan.experimentId } : {}),
+    attemptSeed: attemptRosterPlan.seed,
     runRoster: [...attemptRosterPlan.runRoster], stageId: stage.stageId,
     stageRoster: [...stage.roster], waveEligibility: stage.waveEligibility.map(types => [...types]),
     ...(isMultiStagePlaytest ? { stages: activeStages.map(definition => {
@@ -673,7 +684,10 @@ function initializeAttemptRosterPlan() {
   try {
     attemptRosterPlan = generateAttemptRosterPlan({ catalog: Encounters.ENEMIES,
       stageDefinition: activeStages[0], continuous: ContinuousEncounter,
-      ...(isMultiStagePlaytest ? { stageDefinitions: activeStages,
+      ...(isThreeStagePlaytest ? { fixture: threeStageTechnicalFixture,
+        battlefields: Battlefields.DEFINITIONS,
+        bosses: Encounters.BOSSES, runDefinitions: RunDefinitions } :
+        isMultiStagePlaytest ? { stageDefinitions: activeStages,
         experiment: RosterIntegration.MULTI_STAGE_EXPERIMENT } : {}),
       planner: RosterPlanner, seed: battlefieldRuntime.seed });
     return attemptRosterPlan;
@@ -765,6 +779,7 @@ function clearStageRuntimeForTransition() {
   encounterController = null;
   pendingSpawnReservation = null;
   stageRuntime = null;
+  stageRewardSelection = null;
   battlefieldRuntime = null;
   cameraRuntime = null;
   intermissionTimer = 0;
@@ -1045,7 +1060,7 @@ function showView(view) {
   if (!appViews[view]) return false;
   if (view === APP_VIEWS.STAGE_REWARD_PREVIEW && (!isPlaytestMode || currentView !== APP_VIEWS.HUB)) return false;
   if (view === APP_VIEWS.STAGE_REWARD && (!isStageRewardPlaytest || currentView !== APP_VIEWS.GAME ||
-      runPhase !== RUN_PHASES.STAGE_REWARD || stageIndex !== 0)) return false;
+      runPhase !== RUN_PHASES.STAGE_REWARD || !hasNextStage())) return false;
   clearInput();
   if (view === APP_VIEWS.RESULTS) {
     isGameStarted = false;
@@ -1132,9 +1147,10 @@ function getStageRewardTestChoices() {
 
 function renderStageRewardSelection() {
   if (!stageRewardSelection) return;
-  stageRewardContext.textContent = "STAGE 1 COMPLETE · CHECKPOINT SECURED";
+  stageRewardContext.textContent = `STAGE ${stageIndex + 1} COMPLETE · CHECKPOINT SECURED`;
   stageRewardDescription.textContent =
-    "Choose one temporary Run effect for Stage 2. These deterministic Playtest fixtures are not final Stage Reward content.";
+    `Choose one temporary Run effect for Stage ${stageIndex + 2}. These deterministic Playtest fixtures are not final Stage Reward content.`;
+  stageRewardContinueHint.textContent = `Choose one effect to continue to Stage ${stageIndex + 2}.`;
   stageRewardError.textContent = stageRewardSelection.error || "";
   const cards = stageRewardSelection.choices.map(id => ({ id,
     visualLabel: "EXPERIMENTAL EFFECT FIXTURE",
@@ -1144,11 +1160,11 @@ function renderStageRewardSelection() {
 }
 
 function openStageRewardSelection() {
-  if (!isStageRewardPlaytest || runPhase !== RUN_PHASES.STAGE_REWARD || stageIndex !== 0) return false;
+  if (!isStageRewardPlaytest || runPhase !== RUN_PHASES.STAGE_REWARD || !hasNextStage()) return false;
   const choices = getStageRewardTestChoices().map(reward => reward.id);
   stageRewardSelection = { stageId: stageRuntime.definition.id, choices, applied: false,
     selectedRewardId: null, error: choices.length === 2 ? "" :
-      "STAGE REWARD TEST ERROR — fewer than two legal effect fixtures are available. Stage 2 is blocked." };
+      `STAGE REWARD TEST ERROR — fewer than two legal effect fixtures are available. Stage ${stageIndex + 2} is blocked.` };
   recordStageLifecycle("stage-reward-offered", { rewardIds: choices.slice(),
     available: choices.length === 2, error: stageRewardSelection.error || null });
   renderStageRewardSelection();
@@ -1159,6 +1175,7 @@ function chooseStageReward(rewardId) {
   if (!isStageRewardPlaytest || currentView !== APP_VIEWS.STAGE_REWARD ||
       runPhase !== RUN_PHASES.STAGE_REWARD || !stageRewardSelection ||
       stageRewardSelection.applied || stageRewardSelection.applying || stageRewardSelection.error ||
+      !hasNextStage() || stageRewardSelection.stageId !== stageRuntime?.definition.id ||
       !stageRewardSelection.choices.includes(rewardId)) return false;
   stageRewardSelection.applying = true;
   const hpBefore = player.hp;
@@ -1170,11 +1187,11 @@ function chooseStageReward(rewardId) {
       basePlayer: RunBuild.PLAYER_BASE_STATS, loadout });
   } catch (error) {
     result = null;
-    stageRewardSelection.error = `STAGE REWARD TEST ERROR — ${error?.message || "Build application failed"}. Stage 2 is blocked.`;
+    stageRewardSelection.error = `STAGE REWARD TEST ERROR — ${error?.message || "Build application failed"}. Stage ${stageIndex + 2} is blocked.`;
   }
   if (!result?.applied || result.discoveries.length) {
     if (!stageRewardSelection.error) {
-      stageRewardSelection.error = "STAGE REWARD TEST ERROR — the selected effect is no longer legal. Stage 2 is blocked.";
+      stageRewardSelection.error = `STAGE REWARD TEST ERROR — the selected effect is no longer legal. Stage ${stageIndex + 2} is blocked.`;
     }
     stageRewardSelection.applying = false;
     observeTelemetry("recordStageEvent", () => ({ event: "stage-reward-failed", stageNumber: stageIndex + 1,
@@ -2389,6 +2406,15 @@ function updateVictoryPresentation(deltaTime) {
   return true;
 }
 
+function finishRunVictory() {
+  if (isVictory || hasSettledRun) return;
+  clearIntroductionTransient();
+  runPhase = RUN_PHASES.RUN_VICTORY;
+  isVictory = true;
+  presentRunResult(RUN_END_REASONS.VICTORY);
+  audioManager.play("victory");
+}
+
 function update(deltaTime) {
   if (currentView === APP_VIEWS.RESULTS) return updateVictoryPresentation(deltaTime);
   if (currentView !== APP_VIEWS.GAME || !isGameStarted) return;
@@ -2405,11 +2431,14 @@ function update(deltaTime) {
 
   if (runPhase === RUN_PHASES.STAGE_CLEAR) {
     stageClearTimer += deltaTime;
-    if (stageClearTimer >= Encounters.CONFIG.stageClear) runPhase = RUN_PHASES.STAGE_REWARD;
+    if (stageClearTimer >= Encounters.CONFIG.stageClear) {
+      if (isThreeStagePlaytest && !hasNextStage()) finishRunVictory();
+      else runPhase = RUN_PHASES.STAGE_REWARD;
+    }
     return;
   }
   if (runPhase === RUN_PHASES.STAGE_REWARD) {
-    if (isStageRewardPlaytest && stageIndex === 0) {
+    if (isStageRewardPlaytest && hasNextStage()) {
       if (!stageRewardSelection) {
         handleStageReward(stageRuntime);
         openStageRewardSelection();
@@ -2418,7 +2447,7 @@ function update(deltaTime) {
     }
     handleStageReward(stageRuntime);
     recordStageLifecycle("stage-reward-hook", { configured: false });
-    if (stageIndex + 1 < activeStages.length) {
+    if (hasNextStage()) {
       if (isMultiStagePlaytest) {
         recordStageLifecycle("stage-transition", {
           nextStageNumber: stageIndex + 2, nextStageId: activeStages[stageIndex + 1].id
@@ -2426,13 +2455,7 @@ function update(deltaTime) {
         runPhase = RUN_PHASES.NEXT_STAGE_ENTER;
       } else { stageIndex++; enterStage(); }
     }
-    else {
-      clearIntroductionTransient();
-      runPhase = RUN_PHASES.RUN_VICTORY;
-      isVictory = true;
-      presentRunResult(RUN_END_REASONS.VICTORY);
-      audioManager.play("victory");
-    }
+    else finishRunVictory();
     return;
   }
   if (runPhase === RUN_PHASES.NEXT_STAGE_ENTER) {
@@ -2993,7 +3016,7 @@ function completeBurstProjectileHit(bullet, target, hitResolution, result, hpBef
   const actualBonusDamage = Math.max(0, Math.min(hitResolution.executionBonusDamage,
     hpBefore - bullet.damage));
   observeTelemetry("recordExecutionRound", () => ({ weaponId: bullet.weaponId,
-    sequenceId: bullet.burstSequenceId, targetId: target.runtimeId || (target === boss ? "boss-1" : null),
+    sequenceId: bullet.burstSequenceId, targetId: target.runtimeId || (target === boss ? bossRuntime?.encounterId : null),
     bonusDamage: actualBonusDamage }));
   weaponEffects.push({ kind: "execution", x: target.x + target.width / 2,
     y: target.y + target.height / 2, elapsed: 0, duration: 0.18 });
@@ -3006,7 +3029,7 @@ function completePiercerProjectileHit(bullet, target, hitResolution, result, hpB
   const baseDamageDealt = Math.min(hitResolution.baseProjectileDamage, hpBefore);
   const bonusDamage = Math.max(0, result.damage - baseDamageDealt);
   observeTelemetry("recordPiercerTraversal", () => ({ attackId: bullet.attackId,
-    projectileIndex: bullet.projectileIndex, targetId: target.runtimeId || (target === boss ? "boss-1" : null),
+    projectileIndex: bullet.projectileIndex, targetId: target.runtimeId || (target === boss ? bossRuntime?.encounterId : null),
     ordinal: hitResolution.traversalOrdinal, multiplier: hitResolution.traversalMultiplier,
     bonusDamage }));
 }
@@ -3018,7 +3041,7 @@ function completeScatterProjectileHit(bullet, target, hitResolution, result, hpB
   const baseDamageDealt = Math.min(hitResolution.baseProjectileDamage, hpBefore);
   const bonusDamage = Math.max(0, result.damage - baseDamageDealt);
   observeTelemetry("recordScatterTraversal", () => ({ attackId: bullet.attackId,
-    projectileIndex: bullet.projectileIndex, targetId: target.runtimeId || (target === boss ? "boss-1" : null),
+    projectileIndex: bullet.projectileIndex, targetId: target.runtimeId || (target === boss ? bossRuntime?.encounterId : null),
     ordinal: hitResolution.saturationOrdinal, multiplier: hitResolution.saturationMultiplier,
     distinctTargetCount: context.targetOrdinals.size, bonusDamage }));
   if (context.crossfireArmable && !context.crossfireArmed && context.targetOrdinals.size >= 4) {
@@ -3079,8 +3102,8 @@ function damageBoss(target, amount, { weaponId = "starter", hitKind = "projectil
   const hpBefore = boss.hp;
   boss.hp -= amount;
   const damage = Math.max(0, Math.min(amount, hpBefore));
-  if (hitKind !== "arc") observeTelemetry("recordBulletHit", () => ({ enemyType: "boss-1", damage }));
-  observeTelemetry("recordWeaponHit", () => ({ weaponId, enemyType: "boss-1", damage, hitKind }));
+  if (hitKind !== "arc") observeTelemetry("recordBulletHit", () => ({ enemyType: bossRuntime.encounterId, damage }));
+  observeTelemetry("recordWeaponHit", () => ({ weaponId, enemyType: bossRuntime.encounterId, damage, hitKind }));
   audioManager.play(weaponId === "piercer" ? "piercerHit" : "weaponHit",
     { world: true, pan: worldAudioPan(boss), concurrency: 3 });
   return { hit: true, killed: boss.hp <= 0, waveCompleted: false, damage };
@@ -3435,8 +3458,10 @@ function handleBossPlayerCollision() {
   if (bossRuntime?.collisionPhase === BOSS_PHASES.CHARGE && player.hp > 0 && (boss.damage ?? 1) > 0) {
     observeTelemetry("recordBossChargeContact");
   }
-  takeDamage(boss.damage ?? 1, "boss-1");
-  bossDamageCooldown = bossDamageCooldownDuration;
+  const bossId = bossRuntime?.encounterId || stageRuntime?.definition.boss;
+  const contactCooldown = Encounters.BOSSES[bossId].contactCooldown;
+  takeDamage(boss.damage ?? 1, bossId);
+  bossDamageCooldown = contactCooldown;
 }
 
 function handleDenierHazardDamage(deltaTime) {
@@ -4769,7 +4794,10 @@ function initializePlaytestTelemetry() {
         rosterPlanner: { requested: isRosterPlanPlaytest,
           ...(isMultiStagePlaytest ? { multiStage: true } : {}),
           ...(isStageRewardPlaytest ? { stageReward: true } : {}),
-          experimentId: isRosterPlanPlaytest
+          ...(isThreeStagePlaytest ? { threeStage: true,
+            runId: threeStageTechnicalFixture.runId,
+            definitionVersion: threeStageTechnicalFixture.registry.runs[threeStageTechnicalFixture.runId].version } : {}),
+          experimentId: isRosterPlanPlaytest && !isThreeStagePlaytest
             ? (isMultiStagePlaytest ? RosterIntegration.MULTI_STAGE_EXPERIMENT.id
               : RosterIntegration.EXPERIMENT.id) : null },
         maxActiveThreatCurve: activeStages[0].maxActiveThreatCurve, enemies: Encounters.ENEMIES,
