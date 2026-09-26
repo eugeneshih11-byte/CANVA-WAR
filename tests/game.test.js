@@ -34,6 +34,7 @@ globalThis.__gameTest = {
   get activeWeaponSlotIndex() { return activeWeaponSlotIndex; },
   get weaponEffects() { return weaponEffects; },
   get equipmentRuntime() { return equipmentRuntime; },
+  equipment: CanvaWarEquipment,
   get equipmentFeedback() { return equipmentFeedback; },
   get pendingLauncherEffects() { return pendingLauncherEffects; },
   keys,
@@ -43,6 +44,8 @@ globalThis.__gameTest = {
   resetGame,
   startGameplay, showView, requestHub,
   renderStageRewardPreview, openStageRewardPreview, closeStageRewardPreview,
+  openStageRewardSelection, chooseStageReward, getStageRewardTestChoices,
+  getStageRewardSelection() { return stageRewardSelection; },
   getActiveElement() { return document.activeElement; },
   getPlaytestTelemetry() { return playtestTelemetry; },
   getUpgradeRngState() { return upgradeRng?.getState?.() ?? null; },
@@ -50,6 +53,11 @@ globalThis.__gameTest = {
   getRosterPlanningFailure() { return rosterPlanningFailure; },
   getActiveStages() { return activeStages; },
   isMultiStagePlaytest,
+  isStageRewardPlaytest,
+  isSurvivabilityPlaytest,
+  getPlaytestSurvivabilityEnabled() { return playtestSurvivabilityEnabled; },
+  getPlaytestSurvivabilityUsed() { return playtestSurvivabilityUsed; },
+  setPlaytestSurvivability,
   getWaveEligibleEnemyTypes,
   setRosterPlanGenerator(generator) { generateAttemptRosterPlan = generator; },
   startWave, enterStage, clearStageRuntimeForTransition, startBossEncounter, completeBossEncounter,
@@ -224,7 +232,7 @@ function loadGame(initialStorage = {}, options = {}) {
       id,
       tagName: "DIV",
       _textContent: "",
-      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView", "resultsView", "stageRewardPreviewView", "lastRunCard"].includes(id),
+      hidden: ["shopView", "armoryView", "equipmentView", "codexView", "gameView", "resultsView", "stageRewardPreviewView", "stageRewardView", "lastRunCard"].includes(id),
       children: [],
       dataset: {},
       attributes: {},
@@ -317,6 +325,12 @@ function loadGame(initialStorage = {}, options = {}) {
     stageRewardPreviewView: createElement("stageRewardPreviewView"),
     stageRewardPreviewButton: createElement("stageRewardPreviewButton"),
     stageRewardPreviewClose: createElement("stageRewardPreviewClose"),
+    stageRewardView: createElement("stageRewardView"),
+    stageRewardTitle: createElement("stageRewardTitle"),
+    stageRewardContext: createElement("stageRewardContext"),
+    stageRewardDescription: createElement("stageRewardDescription"),
+    stageRewardCards: createElement("stageRewardCards"),
+    stageRewardError: createElement("stageRewardError"),
     resultsView: createElement("resultsView"),
     shopView: createElement("shopView"),
     armoryView: createElement("armoryView"),
@@ -988,7 +1002,7 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260925-ui-4b-template"/);
+  assert.match(indexSource, /href="style\.css\?v=20260926-c11-stage-reward"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
   assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
   assert.match(indexSource, /id="upgradeOverlay"/);
@@ -1013,12 +1027,12 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /id="reinforcementEdges"/);
   assert.match(indexSource, /id="audioMuteButton"/);
   assert.doesNotMatch(indexSource, /Choose your next destination|ROGUELITE OPERATIONS/);
-  const scriptVersion = "20260925-ui-4b-template";
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
   assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "roster-planner.js", "roster-integration.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
     "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js", "game.js"]
-    .map(source => `${source}?v=${scriptVersion}`));
+    .map(source => `${source}?v=${source === "game.js" || source === "roster-integration.js"
+      ? "20260926-c11-survivability" : "20260925-ui-4b-template"}`));
 }
 
 function testSaveDefaultsAndRoundTrip() {
@@ -4384,6 +4398,252 @@ test("multi-Stage technical mode is separately gated and keeps roster-only mode 
   assert.equal(multiStage.getActiveStages()[1].technicalOnly, true);
 });
 
+test("experimental survivability is visible only behind all four flags and defaults off", () => {
+  const blockedSearches = ["", "?playtest=1", "?playtest=1&rosterPlan=1",
+    "?playtest=1&rosterPlan=1&multiStage=1",
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=0"];
+  for (const search of blockedSearches) {
+    const game = loadGame({}, { search });
+    assert.equal(game.isSurvivabilityPlaytest, false, search);
+    assert.equal(game.elements.playtestSurvivabilityButton.hidden, true, search);
+    game.listeners["playtestSurvivabilityButton:click"]();
+    assert.equal(game.getPlaytestSurvivabilityEnabled(), false, search);
+  }
+
+  const game = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978" });
+  assert.equal(game.isSurvivabilityPlaytest, true);
+  assert.equal(game.elements.playtestSurvivabilityButton.hidden, false);
+  assert.equal(game.elements.playtestSurvivabilityButton.textContent, "SURVIVABILITY OFF");
+  assert.equal(game.elements.playtestSurvivabilityButton.getAttribute("aria-pressed"), "false");
+  startGame(game);
+  game.player.hp = 2;
+  const maxHp = game.player.maxHp;
+  const saveBefore = game.storage.get("canva-war-save");
+  game.listeners["playtestSurvivabilityButton:click"]();
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+  assert.equal(game.elements.playtestSurvivabilityButton.textContent, "SURVIVABILITY ON");
+  assert.equal(game.elements.playtestSurvivabilityButton.getAttribute("aria-pressed"), "true");
+  assert.equal(game.player.hp, 2, "enabling survivability must not heal");
+  assert.equal(game.player.maxHp, maxHp);
+  assert.equal(game.storage.get("canva-war-save"), saveBefore);
+  assert.equal(Object.hasOwn(game.getSaveData(), "playtestSurvivabilityEnabled"), false);
+  const run = game.getPlaytestTelemetry().getCurrentRun();
+  assert.equal(run.stageEvents.at(-1).event, "survivability-toggle");
+  assert.equal(run.stageEvents.at(-1).enabled, true);
+  assert.equal(run.stageEvents.at(-1).assistedAttempt, true);
+});
+
+test("Playtest panel and Roster Inspector follow their separate query gates", () => {
+  const ordinary = loadGame();
+  assert.equal(ordinary.elements.playtestHudTools.hidden, true);
+
+  const plainPlaytest = loadGame({}, { search: "?playtest=1" });
+  assert.equal(plainPlaytest.elements.playtestHudTools.hidden, false);
+  assert.equal(plainPlaytest.elements.playtestSurvivabilityButton.hidden, true);
+  assert.equal(plainPlaytest.elements.rosterPlanInspectorDetails.hidden, true);
+
+  const rosterPlaytest = loadGame({}, { search: "?playtest=1&rosterPlan=1" });
+  assert.equal(rosterPlaytest.elements.playtestHudTools.hidden, false);
+  assert.equal(rosterPlaytest.elements.playtestSurvivabilityButton.hidden, true);
+  assert.equal(rosterPlaytest.elements.rosterPlanInspectorDetails.hidden, false);
+
+  const fullExperiment = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1" });
+  assert.equal(fullExperiment.elements.playtestSurvivabilityButton.hidden, false);
+  assert.equal(fullExperiment.elements.playtestSurvivabilityButton.textContent, "SURVIVABILITY OFF");
+});
+
+test("survivability blocks every player damage source without changing HP or Equipment state", () => {
+  const game = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978" });
+  startGame(game);
+  game.setEquipment({ armor: "counter-plate" });
+  game.player.hp = 2;
+  game.listeners["playtestSurvivabilityButton:click"]();
+  const equipmentBefore = JSON.stringify(game.equipmentRuntime);
+  const maxHp = game.player.maxHp;
+
+  const regular = makeEnemy(game, "normal", { x: game.player.x, y: game.player.y });
+  game.enemies.push(regular);
+  game.handlePlayerEnemyCollisions();
+  assert.equal(game.player.hp, 2, "regular enemy contact");
+
+  for (const [type, state, runtimeFlags] of [
+    ["fast", game.enemyBehaviors.STATES.STRIKE, { attackDamageApplied: false }],
+    ["interceptor", game.enemyBehaviors.STATES.CHARGE, { chargeContact: false }]
+  ]) {
+    const enemy = makeBehaviorEnemy(game, type, 910 + game.enemies.length, {
+      x: game.player.x, y: game.player.y
+    });
+    Object.assign(enemy.behaviorRuntime, { behaviorState: state, ...runtimeFlags });
+    game.enemies.push(enemy);
+    game.handlePlayerEnemyCollisions();
+    assert.equal(game.player.hp, 2, `${type} attack`);
+  }
+
+  game.startBossEncounter();
+  Object.assign(game.getState().boss, { x: game.player.x, y: game.player.y });
+  game.handleBossPlayerCollision();
+  assert.equal(game.player.hp, 2, "Boss collision");
+
+  game.hazards.push({ id: 901, kind: "denier", phase: "ACTIVE",
+    x: game.player.x + game.player.width / 2, y: game.player.y + game.player.height / 2,
+    radius: 100, damage: 1, damageInterval: 0.25 });
+  game.handleDenierHazardDamage(0);
+  assert.equal(game.player.hp, 2, "Denier hazard");
+  assert.equal(game.player.maxHp, maxHp);
+  assert.equal(JSON.stringify(game.equipmentRuntime), equipmentBefore,
+    "prevented damage must not trigger Counter Plate");
+  assert.equal(game.getState().isGameOver, false);
+  const incoming = game.getPlaytestTelemetry().getCurrentRun().stageEvents.at(-1);
+  assert.equal(incoming.event, "survivability-toggle");
+  assert.equal(incoming.assistedAttempt, true);
+});
+
+test("damage and damage-triggered Equipment work normally when survivability is off", () => {
+  const game = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978" });
+  startGame(game);
+  game.setEquipment({ armor: "counter-plate" });
+  game.player.hp = 3;
+  game.listeners["playtestSurvivabilityButton:click"]();
+  game.listeners["playtestSurvivabilityButton:click"]();
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), false);
+  game.takeDamage(1, "normal");
+  assert.equal(game.player.hp, 2);
+  assert.equal(game.equipmentRuntime.counter.ready, true);
+  assert.ok(game.equipmentRuntime.counter.remaining > 0);
+});
+
+test("survivability resets on new Attempts and terminal settlement and is telemetry-marked", () => {
+  const game = loadGame({}, { search:
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978" });
+  startGame(game);
+  game.listeners["playtestSurvivabilityButton:click"]();
+  game.resetGame();
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), false);
+  assert.equal(game.getPlaytestSurvivabilityUsed(), false);
+  assert.equal(game.elements.playtestSurvivabilityButton.textContent, "SURVIVABILITY OFF");
+  startGame(game);
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), false);
+  game.listeners["playtestSurvivabilityButton:click"]();
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+  game.settleRun("abandon");
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), false);
+  const finished = game.getPlaytestTelemetry().getSessionReport().runs.at(-1);
+  assert.equal(finished.endReason, "abandon");
+  assert.ok(finished.stageEvents.some(event => event.event === "survivability-toggle" && event.enabled));
+  assert.ok(finished.stageEvents.some(event => event.event === "survivability-toggle" && event.assistedAttempt));
+  assert.equal(Object.hasOwn(game.getSaveData(), "playtestSurvivabilityEnabled"), false);
+});
+
+test("Stage Reward requires its exact gate and is applied once before the technical Stage transition", () => {
+  const search = "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978";
+  const game = loadGame({}, { search });
+  startGame(game);
+  assert.equal(game.isStageRewardPlaytest, true);
+  assert.equal(game.isSurvivabilityPlaytest, true);
+  const plan = game.getAttemptRosterPlan();
+  const savedBeforeReward = game.storage.get("canva-war-save");
+  const damageBeforeReward = game.playerStats.damage;
+  const heavyShotRankBefore = game.buildState.sharedUpgrades["heavy-shot"] || 0;
+
+  game.configureWeaponLoadout(["starter"]);
+  game.setEquipment({ armor: "counter-plate", boots: "kinetic-boots" });
+  const equipmentRuntime = game.equipmentRuntime;
+  assert.equal(game.equipment.onDamage(equipmentRuntime, 1).kind, "counter-armed");
+  assert.deepEqual(Array.from(game.equipment.update(equipmentRuntime, 0.1, 24), event => event.kind),
+    ["kinetic-charge-eligible-time"]);
+  assert.equal(equipmentRuntime.kinetic.charge, 24);
+  const equipmentBefore = JSON.stringify(equipmentRuntime);
+  assert.deepEqual(JSON.parse(equipmentBefore), {
+    equipped: { armor: "counter-plate", boots: "kinetic-boots", core: "" },
+    counter: { ready: true, remaining: 2.4 },
+    phase: { ready: false, moving: 0, cooldown: 0, active: 0 },
+    kinetic: { charge: 24, ready: false, noFireRemaining: 0 },
+    relay: { sourceSlot: null, remaining: 0, readyForSlot: null }
+  });
+  game.player.hp = 3.5;
+  game.listeners["playtestSurvivabilityButton:click"]();
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+  const hpBefore = game.player.hp;
+  const cooldownsBefore = game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot);
+
+  clearTechnicalBoss(game);
+  game.update(game.encounters.CONFIG.stageClear);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  game.update(0);
+  assert.equal(game.getCurrentView(), "stageReward");
+  assert.equal(game.getState().stageIndex, 0);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  assert.equal(game.elements.stageRewardCards.children.length, 2);
+  assert.deepEqual(Array.from(game.getStageRewardTestChoices(), reward => reward.id), ["heavy-shot", "rapid-fire"]);
+
+  game.update(100);
+  assert.equal(game.player.hp, hpBefore);
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+  assert.equal(JSON.stringify(game.equipmentRuntime), equipmentBefore);
+  assert.deepEqual(game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot), cooldownsBefore);
+  assert.equal(game.getState().stageIndex, 0);
+
+  const chosen = game.getStageRewardTestChoices()[0];
+  assert.equal(chosen.id, "heavy-shot");
+  const stageRewardCard = game.elements.stageRewardCards.children[0];
+  stageRewardCard.click();
+  assert.equal(game.getCurrentView(), "game");
+  assert.equal(game.getState().runPhase, "NEXT_STAGE_ENTER");
+  assert.equal(game.getState().stageIndex, 0);
+  assert.equal(game.player.hp, hpBefore);
+  assert.equal(game.getPlaytestSurvivabilityEnabled(), true);
+  assert.equal(game.getAttemptRosterPlan(), plan);
+  assert.equal(game.buildState.sharedUpgrades["heavy-shot"], heavyShotRankBefore + 1);
+  assert.equal(game.playerStats.damage, damageBeforeReward + 1);
+  assert.equal(game.chooseStageReward("heavy-shot"), false);
+  assert.equal(game.buildState.sharedUpgrades["heavy-shot"], heavyShotRankBefore + 1);
+  assert.equal(game.storage.get("canva-war-save"), savedBeforeReward);
+  assert.equal(game.getPlaytestTelemetry().getCurrentRun().stageEvents
+    .filter(event => event.event === "stage-reward-selected").length, 1);
+  assert.equal(game.getPlaytestTelemetry().getCurrentRun().stageEvents
+    .find(event => event.event === "stage-reward-selected").rewardId, "heavy-shot");
+
+  game.update(0);
+  assert.equal(game.getState().stageIndex, 1);
+  assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes),
+    Array.from(plan.stageTwo.waveEligibility[0]));
+  assert.equal(game.player.hp, hpBefore);
+  assert.equal(JSON.stringify(game.equipmentRuntime), equipmentBefore);
+  assert.deepEqual(game.weaponSlots.map(slot => slot.runtime.timeUntilNextShot), cooldownsBefore);
+
+  for (const suffix of ["", "&stageReward=0"]) {
+    const ordinaryMultiStage = loadGame({}, { search:
+      `?playtest=1&rosterPlan=1&multiStage=1${suffix}&battlefieldSeed=785540978` });
+    startGame(ordinaryMultiStage);
+    assert.equal(ordinaryMultiStage.isStageRewardPlaytest, false);
+    enterTechnicalStageTwo(ordinaryMultiStage);
+    assert.equal(ordinaryMultiStage.getState().stageIndex, 1);
+    assert.equal(ordinaryMultiStage.getCurrentView(), "game");
+  }
+});
+
+test("illegal Stage Reward application reports an error and blocks Stage 2", () => {
+  const game = loadGame({}, {
+    search: "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&battlefieldSeed=785540978"
+  });
+  startGame(game);
+  clearTechnicalBoss(game);
+  game.update(game.encounters.CONFIG.stageClear);
+  game.update(0);
+  const offered = game.getStageRewardTestChoices().map(reward => reward.id);
+  game.setBuildState({ sharedUpgrades: { "heavy-shot": 10, "rapid-fire": 10,
+    vitality: 10, "swift-feet": 10 } });
+  assert.equal(game.chooseStageReward(offered[0]), false);
+  assert.match(game.elements.stageRewardError.textContent, /no longer legal/);
+  assert.equal(game.getState().runPhase, "STAGE_REWARD");
+  assert.equal(game.getState().stageIndex, 0);
+  assert.equal(game.getCurrentView(), "stageReward");
+});
+
 test("one immutable Attempt plan survives Stage transition and a new Attempt plans once again", () => {
   const Integration = require("../roster-integration.js");
   let plannerCalls = 0;
@@ -4425,10 +4685,15 @@ test("Stage transition preserves Run-owned state, freezes timers, and removes St
     weaponModsByWeaponId: { scatter: { "wide-pattern": 1 } },
     weaponEvolutionByWeaponId: { scatter: "saturation-volley" }, passives: { "swift-feet": 1 },
     discoveredCombos: ["crossfire"] });
-  game.setEquipment({ armor: "counter-plate", boots: "kinetic-boots", core: "relay-core" });
-  Object.assign(game.equipmentRuntime.counter, { ready: true, remaining: 1.75 });
-  Object.assign(game.equipmentRuntime.kinetic, { charge: 210, ready: false, noFireRemaining: 0.45 });
-  Object.assign(game.equipmentRuntime.relay, { sourceSlot: 0, remaining: 0.8, readyForSlot: 1 });
+  game.setEquipment({ boots: "kinetic-boots", core: "relay-core" });
+  const equipmentRuntime = game.equipmentRuntime;
+  assert.deepEqual(Array.from(game.equipment.update(equipmentRuntime, 0.1, 24), event => event.kind),
+    ["kinetic-charge-eligible-time"]);
+  assert.deepEqual(Array.from(game.equipment.onAttack(equipmentRuntime, 0), event => event.kind),
+    ["kinetic-charge-paused"]);
+  const relayEvent = game.equipment.onSwitch(equipmentRuntime, 0, 1);
+  assert.equal(relayEvent.kind, "relay-armed");
+  assert.equal(relayEvent.slot, 1);
   game.player.maxHp = 10;
   game.player.hp = 3.7;
   game.setState({ level: 6, xp: 4 });
@@ -4518,11 +4783,54 @@ test("technical Stage checkpoints, Death, Abandon, and final Victory preserve se
   assert.equal(stageOneCheckpoint.score, 400);
   assert.equal(stageOneCheckpoint.progress.completedStages, 1);
   assert.equal(abandoned.getState().isVictory, false);
-  abandoned.settlement.awardScore(abandoned.getRunSettlementState(), "enemyKill", 900);
-  abandoned.setState({ score: 1300 });
+
+  for (let guard = 0; guard < 12 && abandoned.getState().runPhase !== "WAVE_ACTIVE"; guard++) {
+    if (abandoned.getState().runPhase === "INTRODUCTION_PENDING") abandoned.update(0);
+    else if (abandoned.getState().runPhase === "INTRODUCTION_ACTIVE") abandoned.dismissEnemyIntroduction();
+    else break;
+  }
+  assert.equal(abandoned.getState().runPhase, "WAVE_ACTIVE");
+  const scoreBeforeStageTwoKill = abandoned.getState().score;
+  assert.ok(abandoned.getState().currentWave.eligibleEnemyTypes.includes("gunner"));
+  const stageTwoEnemy = makeBehaviorEnemy(abandoned, "gunner", 901, {
+    x: 100, y: 100, hp: 1, maxHp: 1, countsTowardEncounterProgress: false
+  });
+  abandoned.enemies.push(stageTwoEnemy);
+  abandoned.bullets.push(makeBullet({ x: 100, y: 100, damage: 1 }));
+  abandoned.handleBulletEnemyCollisions();
+  assert.equal(abandoned.getState().score, scoreBeforeStageTwoKill + 1,
+    "the Stage 2 projectile kill must award Score through the production scoring path");
+  assert.ok(abandoned.getState().score > stageOneCheckpoint.score,
+    "the unsecured Stage 2 Score must exceed the secured Stage 1 checkpoint");
+  assert.equal(abandoned.getRunSettlementState().score, 401);
+  assert.equal(JSON.stringify(abandoned.getRunSettlementState().securedCheckpoint),
+    JSON.stringify(stageOneCheckpoint),
+    "the additional Stage 2 kill must not secure a new checkpoint");
+  const expectedSettlement = abandoned.settlement.calculateSettlement(stageOneCheckpoint);
+  assert.equal(expectedSettlement.points, 55);
+  const pointsBeforeAbandon = abandoned.getSaveData().progression.points;
+  const totalRunsBeforeAbandon = abandoned.getSaveData().statistics.totalRuns;
   abandoned.openAbandon();
   abandoned.abandonRun();
+  const abandonSettlement = abandoned.getLastSettlement();
+  assert.equal(abandonSettlement.finalScore, stageOneCheckpoint.score);
+  assert.equal(abandonSettlement.points, expectedSettlement.points);
   assert.equal(abandoned.getLastRunSummary().score, stageOneCheckpoint.score);
+  assert.equal(abandoned.getLastRunSummary().pointsEarned, expectedSettlement.points);
+  assert.equal(abandoned.elements.resultsScore.textContent, String(stageOneCheckpoint.score));
+  assert.equal(abandoned.elements.resultsPoints.textContent, `+${expectedSettlement.points}`);
+  assert.equal(abandoned.getLastRunSummary().outcome, "RUN ABANDONED");
+  assert.equal(abandoned.getState().isVictory, false);
+  assert.equal(abandoned.getSaveData().progression.highestStage, 1);
+  assert.deepEqual(Array.from(abandoned.getSaveData().progression.defeatedBosses), []);
+  assert.equal(abandoned.getSaveData().statistics.totalRuns, totalRunsBeforeAbandon);
+  assert.equal(abandoned.getSaveData().progression.points,
+    pointsBeforeAbandon + expectedSettlement.points);
+  assert.equal(abandoned.settleRun(abandoned.settlement.RUN_END_REASONS.ABANDON), abandonSettlement,
+    "repeat settlement must return the original result");
+  assert.equal(abandoned.getSaveData().progression.points,
+    pointsBeforeAbandon + expectedSettlement.points,
+    "repeat settlement must not award Points twice");
 
   const dead = loadGame({}, { search });
   startGame(dead);

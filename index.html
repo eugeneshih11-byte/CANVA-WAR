@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260925-ui-4b-template">
+  <link rel="stylesheet" href="style.css?v=20260926-c11-stage-reward">
 </head>
 <body>
   <main class="app">
@@ -50,6 +50,22 @@
           <span>Future player action · unavailable in this template</span>
           <button type="button" disabled>CHOOSE REWARD</button>
           <button id="stageRewardPreviewClose" type="button">← CLOSE PREVIEW</button>
+        </footer>
+      </div>
+    </section>
+
+    <section id="stageRewardView" class="app-view stage-reward-preview-view" aria-labelledby="stageRewardTitle" hidden>
+      <div class="stage-reward-preview-panel">
+        <header class="stage-reward-preview-heading">
+          <p class="menu-kicker">PLAYTEST · TECHNICAL RUN</p>
+          <h1 id="stageRewardTitle" tabindex="-1">STAGE REWARD</h1>
+          <p id="stageRewardContext" class="stage-reward-preview-context"></p>
+          <p id="stageRewardDescription" class="stage-reward-preview-description"></p>
+        </header>
+        <div id="stageRewardCards" class="stage-reward-preview-cards" aria-label="Choose a Stage reward"></div>
+        <p id="stageRewardError" class="stage-reward-error" role="alert"></p>
+        <footer class="stage-reward-preview-actions">
+          <span>Choose one effect to continue to Stage 2.</span>
         </footer>
       </div>
     </section>
@@ -255,6 +271,18 @@
 
         <aside class="build-panel loadout-panel" aria-labelledby="buildTitle">
           <div class="build-panel-heading"><h2 id="buildTitle">LOADOUT</h2><button id="buildDetailButton" type="button">DETAIL · B</button></div>
+          <section id="playtestHudTools" class="playtest-hud-tools" aria-labelledby="playtestToolsTitle" hidden>
+            <h3 id="playtestToolsTitle">PLAYTEST TOOLS</h3>
+            <div class="playtest-hud-controls">
+              <button id="playtestSurvivabilityButton" class="playtest-build-demo playtest-survivability" type="button" aria-pressed="false" hidden>SURVIVABILITY OFF</button>
+              <button id="playtestBuildDemoButton" class="playtest-build-demo" type="button" hidden>DEMO BUILD STEP</button>
+              <button id="playtestWaveComingButton" class="playtest-build-demo" type="button" hidden>DEMO WAVE COMING</button>
+            </div>
+            <details id="rosterPlanInspectorDetails" class="playtest-roster-inspector" hidden>
+              <summary>ROSTER INSPECTOR</summary>
+              <pre id="rosterPlanInspector" aria-label="Roster Plan inspection"></pre>
+            </details>
+          </section>
           <section class="loadout-section weapons-section" aria-labelledby="weaponsTitle">
             <div class="loadout-section-heading"><h3 id="weaponsTitle">WEAPONS</h3><span>Q SWAP</span></div>
             <div id="slotARow" class="weapon-slot active" data-slot="A"><span>A</span><strong id="slotAValue">Starter</strong></div>
@@ -275,13 +303,6 @@
           </section>
         </aside>
       </div>
-      <details id="playtestHudTools" class="playtest-hud-tools" hidden>
-        <summary>PLAYTEST TOOLS</summary>
-        <div>
-          <button id="playtestBuildDemoButton" class="playtest-build-demo" type="button" hidden>DEMO BUILD STEP</button>
-          <button id="playtestWaveComingButton" class="playtest-build-demo" type="button" hidden>DEMO WAVE COMING</button>
-        </div>
-      </details>
     </section>
   </main>
 
@@ -290,7 +311,7 @@
   <script src="encounters.js?v=20260925-ui-4b-template"></script>
   <script src="continuous-encounter.js?v=20260925-ui-4b-template"></script>
   <script src="roster-planner.js?v=20260925-ui-4b-template"></script>
-  <script src="roster-integration.js?v=20260925-ui-4b-template"></script>
+  <script src="roster-integration.js?v=20260926-c11-survivability"></script>
   <script src="behaviors.js?v=20260925-ui-4b-template"></script>
   <script src="weapons.js?v=20260925-ui-4b-template"></script>
   <script src="build.js?v=20260925-ui-4b-template"></script>
@@ -301,6 +322,6 @@
   <script src="telemetry.js?v=20260925-ui-4b-template"></script>
   <script src="playtest-bridge.js?v=20260925-ui-4b-template"></script>
   <script src="telemetry-ui.js?v=20260925-ui-4b-template"></script>
-  <script src="game.js?v=20260925-ui-4b-template"></script>
+  <script src="game.js?v=20260926-c11-survivability"></script>
 </body>
 </html>

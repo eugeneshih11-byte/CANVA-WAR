@@ -260,6 +260,15 @@ button:focus-visible {
 .stage-reward-preview-actions button { min-height: 42px; font-weight: 800; letter-spacing: .06em; }
 .stage-reward-preview-actions button:disabled { opacity: .45; cursor: not-allowed; }
 .stage-reward-preview-actions button:disabled:hover { outline: none; background: #334155; }
+.stage-reward-choice-card {
+  width: 100%;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stage-reward-choice-card:hover,
+.stage-reward-choice-card:focus-visible { border-color: #a5b4fc; outline: 2px solid rgba(165, 180, 252, .35); }
+.stage-reward-error { margin: 0; min-height: 1.4em; color: #fca5a5; font-weight: 700; text-align: center; }
 
 .codex-panel {
   width: min(1080px, calc(100vw - 32px));
@@ -903,8 +912,10 @@ button:focus-visible {
 }
 
 .build-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.playtest-build-demo { min-width: 150px; border: 1px dashed #f59e0b; border-radius: 5px;
-  padding: 6px; color: #fde68a; background: #451a03; font-size: 9px; font-weight: 800; cursor: pointer; }
+.playtest-build-demo { width: 100%; min-height: 40px; border: 1px dashed #fbbf24; border-radius: 5px;
+  padding: 7px 9px; color: #fef3c7; background: #451a03; font-size: 14px; font-weight: 800; cursor: pointer; }
+.playtest-build-demo:hover, .playtest-build-demo:focus-visible { border-color: #fff; outline: 2px solid #fbbf24; outline-offset: 1px; }
+.playtest-build-demo[hidden] { display: none; }
 
 @media (max-width: 760px), (max-height: 560px) {
   .build-detail-layout { grid-template-columns: 1fr; }
@@ -942,22 +953,37 @@ button:focus-visible {
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
-/* These elements are created only in ?playtest=1 mode. */
+/* Playtest controls stay in the Loadout rail, outside the canvas and HUD. */
 .playtest-hud-tools {
-  position: fixed;
-  right: 10px;
-  bottom: 10px;
-  z-index: 11;
-  width: min(360px, calc(100vw - 20px));
-  border: 1px dashed #f59e0b;
+  margin: 10px 0 12px;
+  border: 1px solid #b45309;
   border-radius: 7px;
-  padding: 6px;
-  color: #fde68a;
-  background: rgba(69, 26, 3, .94);
-  font-size: 9px;
+  padding: 8px;
+  color: #fef3c7;
+  background: #111827;
+  font-size: 14px;
 }
-.playtest-hud-tools summary { cursor: pointer; font-weight: 900; letter-spacing: .1em; }
-.playtest-hud-tools > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.playtest-hud-tools[hidden] { display: none; }
+.playtest-hud-tools h3 { margin: 0 0 8px; color: #fde68a; font-size: 14px; letter-spacing: .08em; }
+.playtest-hud-controls { display: grid; gap: 6px; }
+.playtest-survivability { border-style: solid; border-color: #34d399; color: #d1fae5; background: #064e3b; }
+.playtest-survivability[aria-pressed="true"] { border-color: #86efac; color: #052e16; background: #86efac; }
+.playtest-roster-inspector { margin-top: 8px; border-top: 1px solid #475569; padding-top: 8px; }
+.playtest-roster-inspector[hidden] { display: none; }
+.playtest-roster-inspector summary { min-height: 24px; cursor: pointer; color: #e2e8f0; font-size: 14px; font-weight: 800; }
+.playtest-roster-inspector pre { box-sizing: border-box; max-height: min(28dvh, 220px); overflow: auto;
+  margin: 6px 0 0; padding: 8px; border: 1px solid #475569; border-radius: 5px; color: #e2e8f0;
+  background: #020617; font: 13px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#gameView:has(#playtestHudTools:not([hidden])) .loadout-panel { overflow-y: auto; }
+
+@media (min-width: 1000px) and (max-height: 560px) {
+  #gameView:has(#playtestHudTools:not([hidden])) .main-game-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(190px, 18vw, 230px);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #gameView:has(#playtestHudTools:not([hidden])) .arena-region { order: 0; }
+  #gameView:has(#playtestHudTools:not([hidden])) .loadout-panel { order: 1; height: 100%; }
+}
 
 .playtest-badge {
   position: fixed;

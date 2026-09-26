@@ -20,6 +20,16 @@ test("roster integration requires both explicit Playtest flags", () => {
   assert.equal(Integration.isMultiStageEnabled("?playtest=1&rosterPlan=1"), false);
   assert.equal(Integration.isMultiStageEnabled("?playtest=1&multiStage=1"), false);
   assert.equal(Integration.isMultiStageEnabled("?playtest=1&rosterPlan=1&multiStage=1"), true);
+  assert.equal(Integration.isStageRewardEnabled("?playtest=1&rosterPlan=1&multiStage=1"), false);
+  assert.equal(Integration.isStageRewardEnabled("?playtest=1&rosterPlan=1&stageReward=1"), false);
+  assert.equal(Integration.isStageRewardEnabled(
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1"), true);
+  for (const search of ["", "?playtest=1", "?playtest=1&rosterPlan=1",
+    "?playtest=1&rosterPlan=1&multiStage=1"]) {
+    assert.equal(Integration.isSurvivabilityEnabled(search), false);
+  }
+  assert.equal(Integration.isSurvivabilityEnabled(
+    "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1"), true);
 });
 
 test("technical two-Stage planning validates both runtime Stages and derives stable Stage seeds", () => {
@@ -83,6 +93,19 @@ test("invalid plans fail explicitly without a catalog fallback", () => {
   assert.throws(() => create(1, { experiment: invalidExperiment }), error =>
     error instanceof Integration.RosterIntegrationError && error.code === "INSUFFICIENT_FILL_CAPACITY" &&
     Array.isArray(error.details.types) && error.details.types.length === 1);
+});
+
+test("technical Wave pools that cannot reach Continuous Encounter Fill fail before play", () => {
+  const stages = Integration.createTechnicalStages(stage);
+  const experiment = { ...Integration.MULTI_STAGE_EXPERIMENT, stages:
+    Integration.MULTI_STAGE_EXPERIMENT.stages.map((definition, index) => ({ ...definition,
+      ...(index === 1 ? { minimumWaveRosterSize: 2 } : {}) })) };
+  assert.throws(() => create(785540978, { stageDefinitions: stages, experiment }), error =>
+    error instanceof Integration.RosterIntegrationError &&
+    error.code === "INSUFFICIENT_FILL_CAPACITY" &&
+    error.details.stageId === "stage-2-technical" &&
+    Array.isArray(error.details.types) &&
+    Number.isFinite(error.details.maximumFill));
 });
 
 test("live legality keeps mechanic caps inside the planned pool", () => {

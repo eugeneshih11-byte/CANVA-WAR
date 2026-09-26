@@ -127,6 +127,20 @@ test("viewport shell keeps logical Canvas dimensions and isolates overlay input"
   assert.match(styleSource, /\.playtest-panel\s*\{[^}]*position:\s*fixed;[^}]*overflow:\s*auto;/s);
 });
 
+test("Playtest controls stay in the Loadout rail and the roster inspector scrolls independently", () => {
+  const loadoutMarkup = indexSource.match(/<aside class="build-panel loadout-panel"[\s\S]*?<\/aside>/)?.[0] || "";
+  assert.ok(loadoutMarkup.length > 0);
+  assert.ok(loadoutMarkup.indexOf('id="playtestHudTools"') < loadoutMarkup.indexOf('id="weaponsTitle"'));
+  assert.ok(loadoutMarkup.indexOf('id="playtestSurvivabilityButton"') <
+    loadoutMarkup.indexOf('id="rosterPlanInspectorDetails"'));
+  assert.match(loadoutMarkup,
+    /<details id="rosterPlanInspectorDetails"[^>]*hidden>[\s\S]*?<summary>ROSTER INSPECTOR<\/summary>[\s\S]*?<pre id="rosterPlanInspector"/);
+  assert.match(styleSource, /\.playtest-build-demo\s*\{[^}]*min-height:\s*40px;[^}]*font-size:\s*14px;/s);
+  assert.match(styleSource, /\.playtest-roster-inspector pre\s*\{[^}]*max-height:[^}]*overflow:\s*auto;/s);
+  assert.match(styleSource, /#gameView:has\(#playtestHudTools:not\(\[hidden\]\)\) \.loadout-panel\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(styleSource, /@media \(min-width:\s*1000px\) and \(max-height:\s*560px\)/);
+});
+
 test("Hub, meta, and Codex views remain viewport-bound with a dominant Play control", () => {
   assert.match(styleSource, /html,\s*body\s*\{[^}]*overflow:\s*hidden;/s);
   assert.match(styleSource, /\.hub-view,\s*\.meta-view,\s*\.codex-view\s*\{[^}]*min-height:\s*100dvh;[^}]*overflow:\s*hidden;/s);

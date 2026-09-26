@@ -21,6 +21,12 @@ const hubView = document.getElementById("hubView");
 const stageRewardPreviewView = document.getElementById("stageRewardPreviewView");
 const stageRewardPreviewButton = document.getElementById("stageRewardPreviewButton");
 const stageRewardPreviewClose = document.getElementById("stageRewardPreviewClose");
+const stageRewardView = document.getElementById("stageRewardView");
+const stageRewardTitle = document.getElementById("stageRewardTitle");
+const stageRewardContext = document.getElementById("stageRewardContext");
+const stageRewardDescription = document.getElementById("stageRewardDescription");
+const stageRewardCards = document.getElementById("stageRewardCards");
+const stageRewardError = document.getElementById("stageRewardError");
 const resultsView = document.getElementById("resultsView");
 const resultsReturnButton = document.getElementById("resultsReturnButton");
 const shopView = document.getElementById("shopView");
@@ -77,6 +83,7 @@ const playtestWaveComingButton = document.getElementById("playtestWaveComingButt
 const APP_VIEWS = Object.freeze({
   HUB: "hub",
   STAGE_REWARD_PREVIEW: "stageRewardPreview",
+  STAGE_REWARD: "stageReward",
   RESULTS: "results",
   SHOP: "shop",
   ARMORY: "armory",
@@ -91,6 +98,7 @@ const APP_VIEWS = Object.freeze({
 const appViews = Object.freeze({
   [APP_VIEWS.HUB]: hubView,
   [APP_VIEWS.STAGE_REWARD_PREVIEW]: stageRewardPreviewView,
+  [APP_VIEWS.STAGE_REWARD]: stageRewardView,
   [APP_VIEWS.RESULTS]: resultsView,
   [APP_VIEWS.SHOP]: shopView,
   [APP_VIEWS.ARMORY]: armoryView,
@@ -111,6 +119,10 @@ const isRosterPlanPlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isEnabled(locationSearch);
 const isMultiStagePlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isMultiStageEnabled(locationSearch);
+const isStageRewardPlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isStageRewardEnabled(locationSearch);
+const isSurvivabilityPlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isSurvivabilityEnabled(locationSearch);
 const configuredStages = Encounters.getStagesForSearch(locationSearch);
 const activeStages = isMultiStagePlaytest
   ? RosterIntegration.createTechnicalStages(configuredStages[0]) : configuredStages;
@@ -120,12 +132,11 @@ let saveData = loadSave();
 const audioManager = CanvaWarAudio.createAudioManager();
 const enemyDiscovery = EnemyDiscovery.createStore({ storage: globalThis.localStorage,
   knownTypes: Object.keys(Encounters.ENEMIES) });
-const rosterPlanInspector = isRosterPlanPlaytest ? document.createElement("pre") : null;
-if (rosterPlanInspector) {
-  rosterPlanInspector.id = "rosterPlanInspector";
-  rosterPlanInspector.setAttribute("aria-label", "Roster Plan inspection");
-  playtestHudTools?.append(rosterPlanInspector);
-}
+const rosterPlanInspector = isRosterPlanPlaytest
+  ? document.getElementById("rosterPlanInspector") : null;
+const rosterPlanInspectorDetails = document.getElementById("rosterPlanInspectorDetails");
+const playtestSurvivabilityButton = document.getElementById("playtestSurvivabilityButton");
+if (rosterPlanInspectorDetails) rosterPlanInspectorDetails.hidden = !isRosterPlanPlaytest;
 
 function createDefaultSaveData() {
   return {
@@ -320,6 +331,7 @@ let encounterController = null;
 let pendingSpawnReservation = null;
 let attemptRosterPlan = null;
 let rosterPlanningFailure = null;
+let stageRewardSelection = null;
 let generateAttemptRosterPlan = options => RosterIntegration.createAttemptPlan(options);
 let waveComingBannerTimer = 0;
 let bossRuntime = null;
@@ -628,6 +640,7 @@ function rosterPlanSummary() {
   const activeDefinition = stageRuntime?.definition || activeStages[Math.min(stageIndex, activeStages.length - 1)];
   const stage = RosterIntegration.stagePlan(attemptRosterPlan, activeDefinition.id);
   return { enabled: true, ...(isMultiStagePlaytest ? { multiStage: true } : {}),
+    ...(isStageRewardPlaytest ? { stageReward: true } : {}),
     planId: attemptRosterPlan.planId,
     experimentId: attemptRosterPlan.experimentId, attemptSeed: attemptRosterPlan.seed,
     runRoster: [...attemptRosterPlan.runRoster], stageId: stage.stageId,
@@ -705,12 +718,30 @@ function stageLifecycleSnapshot(event, details = {}) {
     planId: attemptRosterPlan?.planId || null, battlefieldId: battlefieldRuntime?.id || null,
     battlefieldSeed: battlefieldRuntime?.seed ?? null,
     stageRoster: planned ? [...planned.roster] : [], playerHp: player.hp, playerMaxHp: player.maxHp,
-    playerLevel: level, playerXp: xp, score, equipment: equipmentStateSnapshot(), ...details };
+    playerLevel: level, playerXp: xp, score, equipment: equipmentStateSnapshot(),
+    ...(isSurvivabilityPlaytest ? { survivabilityEnabled: playtestSurvivabilityEnabled,
+      assistedAttempt: playtestSurvivabilityUsed } : {}), ...details };
 }
 
 function recordStageLifecycle(event, details = {}) {
   if (!isMultiStagePlaytest) return;
   observeTelemetry("recordStageEvent", () => stageLifecycleSnapshot(event, details));
+}
+
+function setPlaytestSurvivability(enabled, { record = true } = {}) {
+  const next = Boolean(enabled);
+  if (!isSurvivabilityPlaytest || (next && (!isGameStarted || isGameOver || isVictory || isAbandoned))) return false;
+  if (playtestSurvivabilityEnabled === next) return false;
+  playtestSurvivabilityEnabled = next;
+  if (next) playtestSurvivabilityUsed = true;
+  if (playtestSurvivabilityButton) {
+    playtestSurvivabilityButton.textContent = `SURVIVABILITY ${next ? "ON" : "OFF"}`;
+    playtestSurvivabilityButton.setAttribute("aria-pressed", String(next));
+  }
+  if (record) recordStageLifecycle("survivability-toggle", {
+    enabled: next, assistedAttempt: playtestSurvivabilityUsed
+  });
+  return true;
 }
 
 function clearStageRuntimeForTransition() {
@@ -879,8 +910,10 @@ function handleStageReward(stageContext) {
 }
 function takeDamage(amount, enemyType) {
   const hpBefore = player.hp;
-  player.hp = Math.max(0, player.hp - amount);
-  const equipmentEvent = CanvaWarEquipment.onDamage(equipmentRuntime, hpBefore - player.hp);
+  const appliedDamage = playtestSurvivabilityEnabled ? 0 : amount;
+  player.hp = Math.max(0, player.hp - appliedDamage);
+  const equipmentEvent = playtestSurvivabilityEnabled ? null
+    : CanvaWarEquipment.onDamage(equipmentRuntime, hpBefore - player.hp);
   if (equipmentEvent?.kind === "counter-armed") {
     announceEquipment("COUNTER READY", "counter");
     recordEquipmentEvent("counterArmed");
@@ -954,6 +987,8 @@ enemyIntroductionContinue.addEventListener("click", dismissEnemyIntroduction);
 let isGameStarted = false;
 let isGameOver = false;
 let isVictory = false;
+let playtestSurvivabilityEnabled = false;
+let playtestSurvivabilityUsed = false;
 let isChoosingUpgrade = false;
 let score = 0;
 let runSettlementState = createRunSettlementState();
@@ -1009,6 +1044,8 @@ function renderMetaView(view) {
 function showView(view) {
   if (!appViews[view]) return false;
   if (view === APP_VIEWS.STAGE_REWARD_PREVIEW && (!isPlaytestMode || currentView !== APP_VIEWS.HUB)) return false;
+  if (view === APP_VIEWS.STAGE_REWARD && (!isStageRewardPlaytest || currentView !== APP_VIEWS.GAME ||
+      runPhase !== RUN_PHASES.STAGE_REWARD || stageIndex !== 0)) return false;
   clearInput();
   if (view === APP_VIEWS.RESULTS) {
     isGameStarted = false;
@@ -1027,17 +1064,27 @@ function showView(view) {
     document.getElementById("resultsOutcome").focus?.();
   }
   if (view === APP_VIEWS.STAGE_REWARD_PREVIEW) document.getElementById("stageRewardPreviewTitle").focus?.();
+  if (view === APP_VIEWS.STAGE_REWARD) stageRewardTitle?.focus?.();
   if (view === APP_VIEWS.GAME) resizeCanvasDisplay();
   return true;
 }
 
 // Presentation-only data: { stageLabel, description, cards: [{ title, description, visualLabel }] }.
 // No Run, Build, reward selection, or RNG state is read or changed here.
-function renderStageRewardPreview({ stageLabel = "STAGE CONTEXT UNCONFIGURED",
-    description = "Stage Reward content has not been configured.", cards = [] } = {}) {
-  document.getElementById("stageRewardPreviewContext").textContent = stageLabel;
-  document.getElementById("stageRewardPreviewDescription").textContent = description;
-  const container = document.getElementById("stageRewardPreviewCards");
+function stageRewardCardElement(card, onSelect = null) {
+  const element = onSelect ? document.createElement("button") : textElement("article", "stage-reward-preview-card", "");
+  if (onSelect) {
+    element.type = "button";
+    element.className = "stage-reward-preview-card stage-reward-choice-card";
+    element.addEventListener("click", onSelect);
+  }
+  if (card.visualLabel) element.append(textElement("span", "", card.visualLabel));
+  element.append(textElement("h2", "", card.title || "Untitled card"),
+    textElement("p", "", card.description || ""));
+  return element;
+}
+
+function renderStageRewardCards(container, cards, onSelect = null) {
   if (!Array.isArray(cards) || cards.length === 0) {
     const empty = textElement("div", "stage-reward-preview-empty", "");
     empty.append(textElement("strong", "", "UNCONFIGURED TEMPLATE"),
@@ -1045,13 +1092,16 @@ function renderStageRewardPreview({ stageLabel = "STAGE CONTEXT UNCONFIGURED",
     container.replaceChildren(empty);
     return;
   }
-  container.replaceChildren(...cards.map(card => {
-    const element = textElement("article", "stage-reward-preview-card", "");
-    if (card.visualLabel) element.append(textElement("span", "", card.visualLabel));
-    element.append(textElement("h2", "", card.title || "Untitled card"),
-      textElement("p", "", card.description || ""));
-    return element;
-  }));
+  container.replaceChildren(...cards.map(card => stageRewardCardElement(card,
+    onSelect ? () => onSelect(card.id) : null)));
+}
+
+function renderStageRewardPreview({ stageLabel = "STAGE CONTEXT UNCONFIGURED",
+    description = "Stage Reward content has not been configured.", cards = [] } = {}) {
+  document.getElementById("stageRewardPreviewContext").textContent = stageLabel;
+  document.getElementById("stageRewardPreviewDescription").textContent = description;
+  const container = document.getElementById("stageRewardPreviewCards");
+  renderStageRewardCards(container, cards);
 }
 
 function openStageRewardPreview() {
@@ -1064,6 +1114,97 @@ function closeStageRewardPreview() {
   if (currentView !== APP_VIEWS.STAGE_REWARD_PREVIEW) return false;
   showView(APP_VIEWS.HUB);
   stageRewardPreviewButton?.focus?.();
+  return true;
+}
+
+const STAGE_REWARD_TEST_FIXTURES = Object.freeze(["heavy-shot", "rapid-fire", "vitality", "swift-feet"]);
+
+function getStageRewardTestChoices() {
+  const loadout = weaponSlots.map(slot => slot.weaponId);
+  return STAGE_REWARD_TEST_FIXTURES.map(id => RunBuild.REWARDS[id])
+    .filter(reward => RunBuild.canSelectReward(buildState, reward.id, loadout))
+    .filter(reward => {
+      const preview = RunBuild.applyReward(buildState, reward.id, { playerHp: player.hp,
+        basePlayer: RunBuild.PLAYER_BASE_STATS, loadout });
+      return preview.applied && preview.discoveries.length === 0;
+    }).slice(0, 2);
+}
+
+function renderStageRewardSelection() {
+  if (!stageRewardSelection) return;
+  stageRewardContext.textContent = "STAGE 1 COMPLETE · CHECKPOINT SECURED";
+  stageRewardDescription.textContent =
+    "Choose one temporary Run effect for Stage 2. These deterministic Playtest fixtures are not final Stage Reward content.";
+  stageRewardError.textContent = stageRewardSelection.error || "";
+  const cards = stageRewardSelection.choices.map(id => ({ id,
+    visualLabel: "EXPERIMENTAL EFFECT FIXTURE",
+    title: RunBuild.REWARDS[id].name,
+    description: RunBuild.getNextRewardEffectLines(buildState, id).join(" · ") }));
+  renderStageRewardCards(stageRewardCards, cards, chooseStageReward);
+}
+
+function openStageRewardSelection() {
+  if (!isStageRewardPlaytest || runPhase !== RUN_PHASES.STAGE_REWARD || stageIndex !== 0) return false;
+  const choices = getStageRewardTestChoices().map(reward => reward.id);
+  stageRewardSelection = { stageId: stageRuntime.definition.id, choices, applied: false,
+    selectedRewardId: null, error: choices.length === 2 ? "" :
+      "STAGE REWARD TEST ERROR — fewer than two legal effect fixtures are available. Stage 2 is blocked." };
+  recordStageLifecycle("stage-reward-offered", { rewardIds: choices.slice(),
+    available: choices.length === 2, error: stageRewardSelection.error || null });
+  renderStageRewardSelection();
+  return showView(APP_VIEWS.STAGE_REWARD);
+}
+
+function chooseStageReward(rewardId) {
+  if (!isStageRewardPlaytest || currentView !== APP_VIEWS.STAGE_REWARD ||
+      runPhase !== RUN_PHASES.STAGE_REWARD || !stageRewardSelection ||
+      stageRewardSelection.applied || stageRewardSelection.applying || stageRewardSelection.error ||
+      !stageRewardSelection.choices.includes(rewardId)) return false;
+  stageRewardSelection.applying = true;
+  const hpBefore = player.hp;
+  const buildBefore = RunBuild.createBuildState(buildState);
+  const loadout = weaponSlots.map(slot => slot.weaponId);
+  let result;
+  try {
+    result = RunBuild.applyReward(buildState, rewardId, { playerHp: player.hp,
+      basePlayer: RunBuild.PLAYER_BASE_STATS, loadout });
+  } catch (error) {
+    result = null;
+    stageRewardSelection.error = `STAGE REWARD TEST ERROR — ${error?.message || "Build application failed"}. Stage 2 is blocked.`;
+  }
+  if (!result?.applied || result.discoveries.length) {
+    if (!stageRewardSelection.error) {
+      stageRewardSelection.error = "STAGE REWARD TEST ERROR — the selected effect is no longer legal. Stage 2 is blocked.";
+    }
+    stageRewardSelection.applying = false;
+    observeTelemetry("recordStageEvent", () => ({ event: "stage-reward-failed", stageNumber: stageIndex + 1,
+      stageId: stageRuntime.definition.id, rewardId, message: stageRewardSelection.error }));
+    renderStageRewardSelection();
+    return false;
+  }
+
+  stageRewardSelection.applied = true;
+  stageRewardSelection.applying = false;
+  stageRewardSelection.selectedRewardId = rewardId;
+  buildState = result.buildState;
+  weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[activeWeaponSlotIndex].weaponId], buildState);
+  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  player.speed = playerStats.speed;
+  player.maxHp = playerStats.maxHp;
+  player.hp = Math.min(player.maxHp, result.playerHp ?? player.hp);
+  recordStageLifecycle("stage-reward-selected", { rewardId, rewardName: result.reward.name,
+    rankBefore: result.rankBefore, rankAfter: result.rankAfter,
+    effectLines: RunBuild.getCurrentRewardEffectLines(buildState, rewardId),
+    buildBefore, buildAfter: RunBuild.createBuildState(buildState), hpBefore, hpAfter: player.hp,
+    resolvedPlayerDamage: playerStats.damage, resolvedWeapon: { ...weapon } });
+  renderBuildPanel();
+  stageRewardSelection.status = "applied";
+  recordStageLifecycle("stage-reward-hook", { configured: true, rewardId });
+  recordStageLifecycle("stage-transition", {
+    nextStageNumber: stageIndex + 2, nextStageId: activeStages[stageIndex + 1].id
+  });
+  runPhase = RUN_PHASES.NEXT_STAGE_ENTER;
+  showView(APP_VIEWS.GAME);
   return true;
 }
 
@@ -1467,6 +1608,13 @@ if (playtestBuildDemoButton) {
   playtestBuildDemoButton.addEventListener("click", preparePlaytestBuildDemoStep);
 }
 if (playtestHudTools) playtestHudTools.hidden = !isPlaytestMode;
+if (playtestSurvivabilityButton) {
+  playtestSurvivabilityButton.hidden = !isSurvivabilityPlaytest;
+  playtestSurvivabilityButton.textContent = "SURVIVABILITY OFF";
+  playtestSurvivabilityButton.setAttribute("aria-pressed", "false");
+  playtestSurvivabilityButton.addEventListener("click", () =>
+    setPlaytestSurvivability(!playtestSurvivabilityEnabled));
+}
 if (playtestWaveComingButton) {
   playtestWaveComingButton.hidden = !isPlaytestMode;
   playtestWaveComingButton.addEventListener("click", () => {
@@ -2024,6 +2172,12 @@ document.addEventListener("keyup", (event) => {
 });
 
 function resetGame() {
+  playtestSurvivabilityEnabled = false;
+  playtestSurvivabilityUsed = false;
+  if (playtestSurvivabilityButton) {
+    playtestSurvivabilityButton.textContent = "SURVIVABILITY OFF";
+    playtestSurvivabilityButton.setAttribute("aria-pressed", "false");
+  }
   clearPendingLauncherEffects();
   configureWeaponLoadout(preparationLoadout);
   equipmentRuntime = CanvaWarEquipment.createRuntime(preparationEquipment);
@@ -2080,6 +2234,7 @@ function resetGame() {
   clearWeaponActions({ ready: true });
   score = 0;
   runSettlementState = createRunSettlementState();
+  stageRewardSelection = null;
   lastSettlement = null;
   hasSettledRun = false;
   level = 1;
@@ -2254,6 +2409,13 @@ function update(deltaTime) {
     return;
   }
   if (runPhase === RUN_PHASES.STAGE_REWARD) {
+    if (isStageRewardPlaytest && stageIndex === 0) {
+      if (!stageRewardSelection) {
+        handleStageReward(stageRuntime);
+        openStageRewardSelection();
+      }
+      return;
+    }
     handleStageReward(stageRuntime);
     recordStageLifecycle("stage-reward-hook", { configured: false });
     if (stageIndex + 1 < activeStages.length) {
@@ -3051,6 +3213,7 @@ function settleRun(endReason) {
   if (!settlementState) {
     hasSettledRun = true;
     observeRunEnd(endReason, null, null);
+    setPlaytestSurvivability(false, { record: false });
     return null;
   }
 
@@ -3063,6 +3226,7 @@ function settleRun(endReason) {
   recordStageLifecycle("run-outcome", { outcome: endReason,
     technicalValidation: isMultiStagePlaytest, settlement: lastSettlement });
   observeRunEnd(endReason, lastSettlement, settlementState);
+  setPlaytestSurvivability(false, { record: false });
   return lastSettlement;
 }
 
@@ -4604,6 +4768,7 @@ function initializePlaytestTelemetry() {
         prototype: Encounters.isPrototypeEnabled(globalThis.location?.search || "") ? Encounters.COMBAT_VARIETY_V1.id : null,
         rosterPlanner: { requested: isRosterPlanPlaytest,
           ...(isMultiStagePlaytest ? { multiStage: true } : {}),
+          ...(isStageRewardPlaytest ? { stageReward: true } : {}),
           experimentId: isRosterPlanPlaytest
             ? (isMultiStagePlaytest ? RosterIntegration.MULTI_STAGE_EXPERIMENT.id
               : RosterIntegration.EXPERIMENT.id) : null },
