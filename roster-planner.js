@@ -1,5 +1,7 @@
 // Pure attempt roster planning. This module never reads or advances gameplay RNG.
 (function (global) {
+  const CAPACITY_ROSTER_POLICY = "capacity-roster-v1";
+  const CAPACITY_PROPOSAL_LIMIT = 256;
   class RosterPlanError extends Error {
     constructor(code, reason, details = {}) {
       super(reason);
@@ -103,6 +105,7 @@
     const allowed = runRoster.filter(enemyId => stage.eligible.has(enemyId));
     const options = [];
     for (let count = stage.min; count <= Math.min(stage.max, runRoster.length - 1, allowed.length); count++) {
+      if (stage.waveEligibleCounts && count !== stage.waveEligibleCounts.at(-1)) continue;
       options.push(...combinations(allowed, count));
     }
     return shuffled(options, rng);
@@ -134,11 +137,11 @@
     return visit(0, new Set());
   }
 
-  function waveEligibility(roster, waveCount, rng, minimumWaveRosterSize = 1) {
+  function waveEligibility(roster, waveCount, rng, minimumWaveRosterSize = 1, eligibleCounts = null) {
     const order = shuffled(roster, rng);
     const waves = [];
     for (let index = 0; index < waveCount; index++) {
-      const count = Math.min(roster.length,
+      const count = eligibleCounts ? eligibleCounts[index] : Math.min(roster.length,
         Math.max(minimumWaveRosterSize, Math.ceil((index + 1) * roster.length / waveCount)));
       waves.push(Object.freeze(order.slice(0, count).sort()));
     }
@@ -147,7 +150,8 @@
 
   // run: { id, eligibleEnemyIds, rosterSize, strictGlobalSubset? }
   // stage: { id, eligibleEnemyIds, minRosterSize, maxRosterSize, waveCount?, progressiveWaves? }
-  function generateAttemptRosterPlan({ catalog, run, stages, seed, requireCoverage = true } = {}) {
+  function generateAttemptRosterPlan({ catalog, run, stages, seed, requireCoverage = true,
+      policy = null, maximumPoolFill = null } = {}) {
     const registry = catalogMap(catalog);
     if (!run || typeof run !== "object") fail("INVALID_RUN", "run definition is required");
     const runId = id(run.id, "run ID");
@@ -156,6 +160,15 @@
     const runSize = size(run.rosterSize, "run rosterSize");
     if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
       fail("INVALID_SEED", "seed must be an unsigned 32-bit integer", { seed });
+    }
+    if (policy !== null) {
+      if (policy?.id !== CAPACITY_ROSTER_POLICY ||
+          !Number.isFinite(policy.minimumWaveCapacityFill) ||
+          policy.minimumWaveCapacityFill <= 0 || policy.minimumWaveCapacityFill > 1 ||
+          typeof maximumPoolFill !== "function") {
+        fail("INVALID_POLICY", "capacity policy requires a supported ID, threshold and shared Fill calculator",
+          { policyId: policy?.id });
+      }
     }
     if (typeof requireCoverage !== "boolean" ||
         (run.strictGlobalSubset !== undefined && typeof run.strictGlobalSubset !== "boolean")) {
@@ -188,11 +201,26 @@
       if (stage.progressiveWaves && stage.waveCount === undefined) {
         fail("INVALID_SIZE", `${stageId} progressive waves require waveCount`, { stageId });
       }
+      if (policy && stage.progressiveWaves !== true) {
+        fail("INVALID_POLICY", "capacity planning requires explicit progressive Waves", { stageId });
+      }
       const minimumWaveRosterSize = stage.minimumWaveRosterSize === undefined
         ? 1 : size(stage.minimumWaveRosterSize, `${stageId} minimumWaveRosterSize`);
       if (minimumWaveRosterSize > min) {
         fail("INVALID_SIZE", `${stageId} minimum Wave roster exceeds the Stage minimum`,
           { stageId, minimumWaveRosterSize, min });
+      }
+      let waveEligibleCounts = null;
+      if (stage.waveEligibleCounts !== undefined) {
+        const counts = stage.waveEligibleCounts;
+        if (!stage.progressiveWaves || !Array.isArray(counts) || counts.length !== stage.waveCount ||
+            counts.some((count, index) => !Number.isInteger(count) || count < 1 ||
+              count > max || count < minimumWaveRosterSize || (index > 0 && count < counts[index - 1])) ||
+            counts.at(-1) < min || counts.at(-1) > max) {
+          fail("INVALID_WAVE_ELIGIBILITY", `${stageId} waveEligibleCounts must be progressive and end at its Stage roster size`,
+            { stageId, counts });
+        }
+        waveEligibleCounts = counts.slice();
       }
       if (min >= runSize) {
         fail("IMPOSSIBLE_CONFIGURATION", `${stageId} cannot be a proper subset of the run roster`,
@@ -204,31 +232,62 @@
           { rule: "STAGE_ELIGIBILITY", stageId, available: eligible.size, min });
       }
       return { id: stageId, eligible, min, max, waveCount: stage.waveCount,
-        progressiveWaves: stage.progressiveWaves === true, minimumWaveRosterSize };
+        progressiveWaves: stage.progressiveWaves === true, minimumWaveRosterSize, waveEligibleCounts };
     });
     if (requireCoverage && normalized.reduce((sum, stage) => sum + Math.min(stage.max, runSize - 1), 0) < runSize) {
       fail("IMPOSSIBLE_CONFIGURATION", "stage capacities cannot cover the run roster",
         { rule: "COVERAGE_CAPACITY", runSize });
     }
-    const rng = localRng(seed);
-    const candidates = combinations(shuffled(runPool, rng), runSize);
-    for (const runRoster of candidates) {
-      const allocated = allocateStages(runRoster, normalized, requireCoverage, rng);
-      if (!allocated) continue;
-      const plannedStages = normalized.map((stage, index) => {
-        const roster = Object.freeze(allocated[index].slice());
-        return Object.freeze({ stageId: stage.id, roster,
-          waveEligibility: stage.progressiveWaves
-            ? waveEligibility(roster, stage.waveCount, rng, stage.minimumWaveRosterSize) : null });
-      });
-      return Object.freeze({ runId, seed, runRoster: Object.freeze(runRoster.slice()),
-        stages: Object.freeze(plannedStages) });
+    function propose(proposalSeed) {
+      const rng = localRng(proposalSeed);
+      const candidates = combinations(shuffled(runPool, rng), runSize);
+      for (const runRoster of candidates) {
+        const allocated = allocateStages(runRoster, normalized, requireCoverage, rng);
+        if (!allocated) continue;
+        const plannedStages = normalized.map((stage, index) => {
+          const roster = Object.freeze(allocated[index].slice());
+          return Object.freeze({ stageId: stage.id, roster,
+            waveEligibility: stage.progressiveWaves
+              ? waveEligibility(roster, stage.waveCount, rng, stage.minimumWaveRosterSize,
+                stage.waveEligibleCounts) : null });
+        });
+        return Object.freeze({ runId, seed, runRoster: Object.freeze(runRoster.slice()),
+          stages: Object.freeze(plannedStages) });
+      }
+      fail("IMPOSSIBLE_CONFIGURATION", "no run roster can satisfy all stage eligibility, subset, and coverage rules",
+        { rule: "ALLOCATION", runSize, stageIds: normalized.map(stage => stage.id) });
     }
-    fail("IMPOSSIBLE_CONFIGURATION", "no run roster can satisfy all stage eligibility, subset, and coverage rules",
-      { rule: "ALLOCATION", runSize, stageIds: normalized.map(stage => stage.id) });
+    if (!policy) return propose(seed);
+    const failuresByStage = Object.fromEntries(normalized.map(stage => [stage.id, 0]));
+    let bestMinimumFill = -Infinity;
+    for (let proposalIndex = 0; proposalIndex < CAPACITY_PROPOSAL_LIMIT; proposalIndex++) {
+      // Derive each proposal only from the original Attempt seed; no gameplay RNG is read.
+      const proposalSeed = (seed + Math.imul(proposalIndex, 0x9e3779b9)) >>> 0;
+      const candidate = propose(proposalSeed);
+      let minimumFill = Infinity;
+      let failed = false;
+      candidate.stages.forEach(stage => stage.waveEligibility?.forEach(types => {
+        const fill = maximumPoolFill(types);
+        if (!Number.isFinite(fill) || fill < 0) {
+          fail("INVALID_CAPACITY", "shared Fill calculator returned an invalid capacity", { stageId: stage.stageId, fill });
+        }
+        minimumFill = Math.min(minimumFill, fill);
+        if (fill + 1e-9 < policy.minimumWaveCapacityFill) {
+          failuresByStage[stage.stageId]++;
+          failed = true;
+        }
+      }));
+      bestMinimumFill = Math.max(bestMinimumFill, minimumFill);
+      if (!failed) return Object.freeze({ ...candidate, policyVersion: CAPACITY_ROSTER_POLICY,
+        proposalIndex });
+    }
+    fail("CAPACITY_SEARCH_EXHAUSTED", "no capacity-qualified roster plan in the bounded search",
+      { seed, policyVersion: CAPACITY_ROSTER_POLICY, proposalsTried: CAPACITY_PROPOSAL_LIMIT,
+        requiredFill: policy.minimumWaveCapacityFill, bestMinimumFill, failuresByStage });
   }
 
-  const api = Object.freeze({ RosterPlanError, generateAttemptRosterPlan });
+  const api = Object.freeze({ RosterPlanError, CAPACITY_ROSTER_POLICY, CAPACITY_PROPOSAL_LIMIT,
+    generateAttemptRosterPlan });
   global.RosterPlanner = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

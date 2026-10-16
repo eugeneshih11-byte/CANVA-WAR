@@ -65,6 +65,20 @@
     radius = STRUCTURE.playerSpawnExclusionRadius) => width * height - Math.PI * radius * radius;
   const visualArea = dimensions => Math.max(0, dimensions.visualWidth ?? dimensions.width ?? 0) *
     Math.max(0, dimensions.visualHeight ?? dimensions.height ?? 0);
+  // Optimistic static capacity only: placement, spacing and live behavior can reduce achieved Fill.
+  function maximumPoolFill(types, definitions) {
+    const areas = [];
+    for (const type of types) {
+      const area = visualArea(definitions[type]);
+      const configuredCap = CALIBRATION.mechanicCaps[type];
+      const cap = Number.isFinite(configuredCap)
+        ? Math.max(0, Math.trunc(configuredCap)) : CALIBRATION.maxManagedRegularEnemies;
+      for (let count = 0; count < cap; count++) areas.push(area);
+    }
+    areas.sort((first, second) => second - first);
+    return areas.slice(0, CALIBRATION.maxManagedRegularEnemies)
+      .reduce((sum, area) => sum + area, 0) / capacityArea();
+  }
   const visualRect = enemy => ({ x: enemy.x, y: enemy.y,
     width: enemy.visualWidth ?? enemy.width, height: enemy.visualHeight ?? enemy.height });
 
@@ -435,7 +449,7 @@
   }
 
   const api = Object.freeze({ STRUCTURE, CALIBRATION, PHASES, LIFECYCLES,
-    capacityArea, visualArea, visualRect, intersectionArea, isFullyInside,
+    capacityArea, visualArea, maximumPoolFill, visualRect, intersectionArea, isFullyInside,
     minimumSpawnCenterDistance, distanceBandPixels, computeFill, shouldEnableNormalRefill,
     candidateFits, createSeededRng, spawnWeight, selectType, legalTypes, createController,
     addCredit, armProgress, resetProgressReadiness, recordKill, beginWaveComing, commitSpawn, cancelSpawn, establishSpawn,

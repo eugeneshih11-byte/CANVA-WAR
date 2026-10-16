@@ -66,6 +66,17 @@
       fail("IMPOSSIBLE_CONFIGURATION", "Run roster exceeds its eligible pool",
         { rule: "RUN_CAPACITY", runId: run.id });
     }
+    if (source.rosterPolicy !== undefined) {
+      if (source.rosterPolicy?.id !== "capacity-roster-v1" ||
+          !Number.isFinite(source.rosterPolicy.minimumWaveCapacityFill) ||
+          source.rosterPolicy.minimumWaveCapacityFill <= 0 ||
+          source.rosterPolicy.minimumWaveCapacityFill > 1) {
+        fail("INVALID_POLICY", "Run rosterPolicy requires capacity-roster-v1 and a Fill threshold in (0, 1]",
+          { runId: run.id });
+      }
+      run.rosterPolicy = { id: source.rosterPolicy.id,
+        minimumWaveCapacityFill: source.rosterPolicy.minimumWaveCapacityFill };
+    }
     return freeze(run);
   }
 
@@ -94,6 +105,18 @@
     if (stage.progressiveWaves !== true) {
       fail("INVALID_WAVE_ELIGIBILITY", "Formal Stages require progressive Wave eligibility",
         { stageId: stage.id });
+    }
+    if (source.waveEligibleCounts !== undefined) {
+      const counts = source.waveEligibleCounts;
+      if (!Array.isArray(counts) || counts.length !== stage.waveCount ||
+          counts.some((count, index) => !Number.isInteger(count) || count < 1 ||
+            count > stage.maxRosterSize || count < stage.minimumWaveRosterSize ||
+            (index > 0 && count < counts[index - 1])) ||
+          counts.at(-1) < stage.minRosterSize || counts.at(-1) > stage.maxRosterSize) {
+        fail("INVALID_WAVE_ELIGIBILITY", "Wave counts must be progressive and end at the selected Stage roster size",
+          { stageId: stage.id, counts });
+      }
+      stage.waveEligibleCounts = counts.slice();
     }
     for (const key of ["hpMultiplier", "damageMultiplier", "speedMultiplier"]) {
       const value = source.enemyScaling?.[key];
@@ -164,8 +187,10 @@
         eligibleEnemyIds: [...stage.eligibleEnemyIds], minRosterSize: stage.minRosterSize,
         maxRosterSize: stage.maxRosterSize, waveCount: stage.waveCount,
         progressiveWaves: stage.progressiveWaves,
-        minimumWaveRosterSize: stage.minimumWaveRosterSize })),
-      seed, requireCoverage: run.requireCoverage };
+        minimumWaveRosterSize: stage.minimumWaveRosterSize,
+        ...(stage.waveEligibleCounts ? { waveEligibleCounts: [...stage.waveEligibleCounts] } : {}) })),
+      seed, requireCoverage: run.requireCoverage,
+      ...(run.rosterPolicy ? { policy: { ...run.rosterPolicy } } : {}) };
   }
 
   function validateBoss(stage, bosses) {
@@ -257,9 +282,14 @@
         fail("INVALID_PLAN", "Planner returned an invalid Stage roster", { stageId: stage.id });
       }
       planned.roster.forEach(type => covered.add(type));
+      if (stage.waveEligibleCounts && stage.waveEligibleCounts.at(-1) !== roster.size) {
+        fail("INVALID_WAVE_ELIGIBILITY", "Wave counts do not end at the selected Stage roster size",
+          { stageId: stage.id });
+      }
       let previous = new Set();
       planned.waveEligibility.forEach((types, waveIndex) => {
         if (!Array.isArray(types) || types.length < stage.minimumWaveRosterSize ||
+            (stage.waveEligibleCounts && types.length !== stage.waveEligibleCounts[waveIndex]) ||
             new Set(types).size !== types.length ||
             types.some(type => !roster.has(type)) ||
             [...previous].some(type => !types.includes(type))) {
@@ -271,6 +301,15 @@
         if (legal.length !== types.length || types.some(type => !legal.includes(type))) {
           fail("NO_INITIAL_LEGAL_TYPE", "Wave contains a type that is initially illegal",
             { stageId: stage.id, waveIndex, types, legal });
+        }
+        if (run.rosterPolicy) {
+          const maximumFill = continuous.maximumPoolFill(types, catalog);
+          if (!Number.isFinite(maximumFill) ||
+              maximumFill + 1e-9 < run.rosterPolicy.minimumWaveCapacityFill) {
+            fail("INSUFFICIENT_FILL_CAPACITY", "Wave fails the authored theoretical Fill threshold",
+              { stageId: stage.id, waveIndex, maximumFill,
+                requiredFill: run.rosterPolicy.minimumWaveCapacityFill });
+          }
         }
         previous = new Set(types);
       });
@@ -301,18 +340,45 @@
     if (typeof planner?.generateAttemptRosterPlan !== "function") {
       fail("MISSING_PLANNER", "RosterPlanner is unavailable");
     }
+    if (run.rosterPolicy && typeof continuous.maximumPoolFill !== "function") {
+      fail("MISSING_DEPENDENCY", "Capacity planning requires the shared Continuous Fill calculation");
+    }
     let plan;
     try {
-      plan = planner.generateAttemptRosterPlan(toPlannerInput({ registry, runId, catalog, seed }));
+      plan = planner.generateAttemptRosterPlan({
+        ...toPlannerInput({ registry, runId, catalog, seed }),
+        ...(run.rosterPolicy ? { maximumPoolFill: types => continuous.maximumPoolFill(types, catalog) } : {})
+      });
     } catch (error) {
       fail("PLANNING_FAILED", error?.message || "roster planning failed",
         { runId, causeCode: error?.code || null, causeDetails: error?.details || null });
     }
     validatePlan(plan, run, stages, catalog, continuous);
-    const identity = JSON.stringify({ runId: run.id, version: run.version,
-      stages, seed, runRoster: plan.runRoster, plannedStages: plan.stages });
+    if (run.rosterPolicy && (plan.seed !== seed ||
+        plan.policyVersion !== run.rosterPolicy.id ||
+        planner.CAPACITY_PROPOSAL_LIMIT !== 256 ||
+        !Number.isInteger(plan.proposalIndex) || plan.proposalIndex < 0 ||
+        plan.proposalIndex >= planner.CAPACITY_PROPOSAL_LIMIT)) {
+      fail("INVALID_PLAN", "Capacity plan lost its original seed or selected proposal identity");
+    }
+    const identity = run.rosterPolicy
+      ? JSON.stringify({ runId: run.id, definitionVersion: run.version,
+        policyVersion: plan.policyVersion, policy: run.rosterPolicy,
+        proposalLimit: planner.CAPACITY_PROPOSAL_LIMIT, seed,
+        proposalIndex: plan.proposalIndex, stages, runRoster: plan.runRoster,
+        plannedStages: plan.stages,
+        catalog: run.eligibleEnemyIds.map(type => ({ type,
+          visualArea: continuous.visualArea(catalog[type]),
+          cap: continuous.CALIBRATION.mechanicCaps[type] ??
+            continuous.CALIBRATION.maxManagedRegularEnemies })),
+        capacityArea: continuous.capacityArea(),
+        maxManagedRegularEnemies: continuous.CALIBRATION.maxManagedRegularEnemies })
+      : JSON.stringify({ runId: run.id, version: run.version,
+        stages, seed, runRoster: plan.runRoster, plannedStages: plan.stages });
     const attemptPlan = freeze({ ...plan, definitionVersion: run.version,
-      planId: `${run.id}@${run.version}-${stableHash(identity)}` });
+      planId: run.rosterPolicy
+        ? `${run.id}@${run.version}+${plan.policyVersion}-s${seed.toString(16).padStart(8, "0")}-p${plan.proposalIndex}-${stableHash(identity)}`
+        : `${run.id}@${run.version}-${stableHash(identity)}` });
     return freeze({ run, stages: stages.slice(), plan: attemptPlan });
   }
 

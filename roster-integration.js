@@ -162,20 +162,6 @@
     }
   }
 
-  function maximumPoolFill(types, catalog, continuous) {
-    const candidates = [];
-    for (const type of types) {
-      const area = continuous.visualArea(catalog[type]);
-      const configuredCap = continuous.CALIBRATION.mechanicCaps[type];
-      const cap = Number.isFinite(configuredCap)
-        ? Math.max(0, Math.trunc(configuredCap)) : continuous.CALIBRATION.maxManagedRegularEnemies;
-      for (let count = 0; count < cap; count++) candidates.push(area);
-    }
-    candidates.sort((first, second) => second - first);
-    return candidates.slice(0, continuous.CALIBRATION.maxManagedRegularEnemies)
-      .reduce((sum, area) => sum + area, 0) / continuous.capacityArea();
-  }
-
   function validatePlannedStage(plan, stageDefinition, catalog, continuous) {
     const stage = plan.stages.find(entry => entry.stageId === stageDefinition.id);
     if (!stage || !Array.isArray(stage.waveEligibility) ||
@@ -201,7 +187,7 @@
         fail("NO_INITIAL_LEGAL_TYPE", "planned Wave has no initially legal enemy type",
           { stageId: stage.stageId, waveIndex, types });
       }
-      const maximumFill = maximumPoolFill(types, catalog, continuous);
+      const maximumFill = continuous.maximumPoolFill(types, catalog);
       if (maximumFill + 1e-9 < continuous.STRUCTURE.normalFillMinimum) {
         fail("INSUFFICIENT_FILL_CAPACITY", "planned Wave cannot reach the encounter readiness floor",
           { stageId: stage.stageId, waveIndex, types, maximumFill,
