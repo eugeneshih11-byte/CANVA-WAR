@@ -5,7 +5,14 @@ const vm = require("node:vm");
 const Battlefields = require("../battlefields.js");
 
 const gamePath = path.join(__dirname, "..", "game.js");
-const gameSource = fs.readFileSync(gamePath, "utf8");
+// Test-only placement seam: dispatch and controller logic remain the production source.
+// The hook runs after the two real Position RNG samples; undefined uses real placement.
+const gameSource = fs.readFileSync(gamePath, "utf8").replace(
+  "const offsetSample = encounterController.positionRng();",
+  "const offsetSample = encounterController.positionRng(); " +
+    "const forcedPlacement = globalThis.__placementOverride?.(enemy, type); " +
+    "if (forcedPlacement !== undefined) return forcedPlacement;"
+);
 const settlementSource = fs.readFileSync(path.join(__dirname, "..", "settlement.js"), "utf8");
 const battlefieldsSource = fs.readFileSync(path.join(__dirname, "..", "battlefields.js"), "utf8");
 const weaponsSource = fs.readFileSync(path.join(__dirname, "..", "weapons.js"), "utf8");
@@ -46,6 +53,8 @@ globalThis.__gameTest = {
   startGameplay, showView, requestHub,
   renderStageRewardPreview, openStageRewardPreview, closeStageRewardPreview,
   openStageRewardSelection, chooseStageReward, getStageRewardTestChoices,
+  get fieldKit() { return campaignRun?.kit; }, deployKit, activeFireRate,
+  openChapter, ownedWeaponIds, ownedEquipmentIds, hasFreeWeaponChoice, getCampaignProgress() { return { cleared: campaignCleared }; },
   getStageRewardSelection() { return stageRewardSelection; },
   getActiveElement() { return document.activeElement; },
   getPlaytestTelemetry() { return playtestTelemetry; },
@@ -66,6 +75,8 @@ globalThis.__gameTest = {
   updateLevel, openAbandon, closeAbandon, abandonRun,
   openPause, closePause, updateVictoryPresentation,
   handleLogicalWaveComplete, updateContinuousEncounter,
+  finalizeContinuousSpawn, cancelPendingContinuousSpawn,
+  setPendingSpawnReservation(value) { pendingSpawnReservation = value; },
   updateBullets, positionEnemyForSpawn, isValidSpawnPosition, tryMoveEnemy,
   recoverEnemyOverlap, resolveEnemyEnemyOverlaps, moveEnemyCharge, moveBossCharge,
   encounters: Encounters,
@@ -78,9 +89,13 @@ globalThis.__gameTest = {
   saveGame,
   handleBulletEnemyCollisions,
   handleBulletBossCollisions,
+  resolveExplosionEvent,
   handleBossPlayerCollision,
   movePlayerAxis,
   takeDamage,
+  get pilot() { return pilot; },
+  advancePilot(seconds) { Pilot.tick(pilot, seconds); },
+  dash, acquireTarget, damageRegularEnemy,
   updateBossDamageCooldown,
   fireWeaponAttack,
   configureWeaponLoadout, activateWeaponSlot, switchActiveWeapon, replaceWeaponSlot,
@@ -113,6 +128,7 @@ globalThis.__gameTest = {
   showNextEnemyIntroduction,
   dismissEnemyIntroduction,
   updateBoss,
+  syncRelayMarshalTarget,
   pushEnemy,
   hasOtherEnemyCollision,
   isOverlapping,
@@ -416,7 +432,7 @@ function loadGame(initialStorage = {}, options = {}) {
   const previewOperations = [];
   const previewContext = {};
   for (const method of ["clearRect", "save", "restore", "fillRect", "strokeRect", "beginPath",
-    "arc", "fill", "stroke", "moveTo", "lineTo"]) {
+    "arc", "fill", "stroke", "moveTo", "lineTo", "scale", "translate", "rotate", "ellipse", "bezierCurveTo", "quadraticCurveTo", "closePath"]) {
     previewContext[method] = (...args) => previewOperations.push({ method, args });
   }
   Object.assign(elements.enemyIntroductionIcon, { width: 180, height: 140, previewOperations,
@@ -511,6 +527,7 @@ function loadGame(initialStorage = {}, options = {}) {
     requestAnimationFrame() {}
   };
   context.globalThis = context;
+  context.window = context;
   vm.createContext(context);
   vm.runInContext(settlementSource, context, { filename: "settlement.js" });
   vm.runInContext(battlefieldsSource, context, { filename: "battlefields.js" });
@@ -523,11 +540,15 @@ function loadGame(initialStorage = {}, options = {}) {
   vm.runInContext(weaponsSource, context, { filename: "weapons.js" });
   vm.runInContext(buildSource, context, { filename: "build.js" });
   vm.runInContext(equipmentSource, context, { filename: "equipment.js" });
+  for (const file of ["pilot.js", "arena-art.js", "touch-controls.js", "campaign-roster.js", "campaign-boss.js", "campaign.js", "campaign-ui.js", "campaign-projectiles.js", "sector-layout.js", "field-kit.js", "field-art.js", "field-kit-art.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), context, { filename: file });
+  }
   if (layoutSource) vm.runInContext(layoutSource, context, { filename: "layout.js" });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "audio.js"), "utf8"), context);
   vm.runInContext(discoverySource, context, { filename: "enemy-discovery.js" });
   vm.runInContext(telemetrySource, context, { filename: "telemetry.js" });
   vm.runInContext(gameSource + testHook, context, { filename: gamePath });
+  context.__gameTest.setPlacementOverride = hook => { context.__placementOverride = hook; };
   context.__gameTest.triggerResize = () => resizeObservers.forEach(observer =>
     observer.callback([{ target: observer.target, contentRect: observer.target?.getBoundingClientRect?.() }]));
   return context.__gameTest;
@@ -565,6 +586,19 @@ function enterTechnicalStageTwo(game) {
 }
 
 const threeStageSearch = "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&threeStage=1&battlefieldSeed=785540978";
+const stageTwoCombatSearch = `${threeStageSearch}&stage2Combat=1`;
+const stageTwoBossSearch = `${stageTwoCombatSearch}&stage2Boss=1`;
+
+function startRelayMarshalFixture(options = {}) {
+  const game = loadGame({}, { ...options, search: stageTwoBossSearch });
+  startGame(game);
+  enterNextRewardedTechnicalStage(game, "heavy-shot");
+  game.setBattlefieldRuntime(openWorldRuntime());
+  game.startBossEncounter();
+  Object.assign(game.getState().boss, { x: 200, y: 250 });
+  game.syncRelayMarshalTarget();
+  return game;
+}
 
 function enterNextRewardedTechnicalStage(game, rewardId) {
   clearTechnicalBoss(game);
@@ -881,6 +915,7 @@ function testBossContactCooldown() {
   game.handleBossPlayerCollision();
   assert.equal(game.player.hp, 4);
   game.updateBossDamageCooldown(1);
+  game.advancePilot(1);
   game.handleBossPlayerCollision();
   assert.equal(game.player.hp, 3);
 }
@@ -961,7 +996,8 @@ function testMetaViewsAndInputIsolation() {
   game.listeners["equipmentButton:click"]();
   assert.equal(game.getCurrentView(), "equipment");
   assert.deepEqual(game.elements.equipmentList.children.map(entry => entry.textContent),
-    ["???", "???", "???", "???"]);
+    ["???", "???", "???", "???", "STAGE 2", "STAGE 6", "STAGE 11", "STAGE 18",
+      "STAGE 30", "STAGE 39", "STAGE 53", "STAGE 72", "STAGE 93"]);
   assert.equal(game.elements.equipmentDetail.textContent, "Select owned Equipment.");
   game.listeners["equipmentBackButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
@@ -1022,9 +1058,9 @@ function testInitialPageMarkup() {
   assert.match(indexSource, /<section id="armoryView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="equipmentView" class="app-view meta-view"[^>]*hidden>/);
   assert.match(indexSource, /<section id="gameView" class="app-view game-screen" hidden>/);
-  assert.match(indexSource, /href="style\.css\?v=20260926-c11-stage-reward"/);
+  assert.match(indexSource, /href="arcade\.css\?v=20261218-zenith3"/);
   assert.match(indexSource, /<title>CANVA WAR<\/title>/);
-  assert.match(indexSource, /<h1 id="hubTitle">CANVA WAR<\/h1>/);
+  assert.match(indexSource, /<h1 id="hubTitle"><span>CANVA<\/span> <span>WAR/);
   assert.match(indexSource, /id="upgradeOverlay"/);
   assert.match(indexSource, /id="upgradeChoices"/);
   assert.match(indexSource, /id="hpBar"/);
@@ -1050,9 +1086,9 @@ function testInitialPageMarkup() {
   const scriptSources = [...indexSource.matchAll(/<script src="([^"]+)"><\/script>/g)]
     .map(match => match[1]);
   assert.deepEqual(scriptSources, ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "roster-planner.js", "run-definitions.js", "roster-integration.js", "behaviors.js", "weapons.js", "build.js", "equipment.js",
-    "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js", "game.js"]
-    .map(source => `${source}?v=${["game.js", "roster-integration.js", "run-definitions.js"].includes(source)
-      ? "20260926-c2b-three-stage" : "20260925-ui-4b-template"}`));
+    "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "telemetry-ui.js",
+    "pilot.js", "arena-art.js", "touch-controls.js", "campaign-roster.js", "campaign-boss.js", "campaign.js", "campaign-ui.js", "campaign-projectiles.js", "sector-layout.js", "field-kit.js", "field-art.js", "field-kit-art.js", "game.js"]
+    .map(source => `${source}?v=20261218-zenith3`));
 }
 
 function testSaveDefaultsAndRoundTrip() {
@@ -1304,6 +1340,197 @@ for (const [name, test] of tests) {
 }
 
 const test = require("node:test");
+function launchCampaignChapter(game, first) {
+  if (game.getCurrentView() === "hub") game.listeners["campaignButton:click"]();
+  assert.equal(game.getCurrentView(), "campaign");
+  assert.equal(game.openChapter(first), true);
+  assert.equal(game.getCurrentView(), "preparation");
+  game.listeners["deployButton:click"]();
+  assert.equal(game.getCurrentView(), "game", game.elements.preparationFeedback?.textContent);
+}
+
+function clearCampaignStage(game, reward) {
+  const number = game.getState().stageRuntime.definition.number;
+  const waves = game.getState().stageRuntime.definition.waveCount;
+  for (let wave = 0; wave < waves; wave++) {
+    for (let i = 0; i < 12; i++) {
+      if (game.getState().runPhase === "INTRODUCTION_PENDING") game.update(0);
+      else if (game.getState().runPhase === "INTRODUCTION_ACTIVE") game.dismissEnemyIntroduction();
+      else break;
+    }
+    assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
+    assert.equal(game.getState().stageRuntime.waveIndex, wave);
+    finishWave(game);
+  }
+  assert.equal(game.getState().runPhase, "INTERMISSION");
+  game.updateArenaPresentation();
+  assert.ok(game.elements.intermissionDetail.textContent);
+  const incomingName = game.elements.intermissionTitle.textContent;
+  game.update(game.encounters.CONFIG.intermission ?? 10);
+  assert.equal(game.getState().runPhase, "BOSS_ACTIVE");
+  assert.equal(game.getState().bossRuntime.campaign.stage, number);
+  assert.equal(incomingName, game.getState().bossRuntime.campaign.title.toUpperCase());
+  if (number === 100) {
+    const boss = game.getState().boss;
+    for (const [fraction, phase] of [[1, "I"], [.65, "II"], [.32, "III"]]) {
+      boss.hp = boss.maxHp * fraction;
+      game.update(1/60);
+      game.updateHud();
+      assert.equal(game.elements.stageValue.textContent, "100 · ECLIPSE CROWN · " + phase);
+    }
+  }
+  game.update(1/60);
+  game.getState().boss.hp = 0;
+  game.completeBossEncounter();
+  assert.equal(game.getState().runPhase, "BOSS_CLEAR");
+  assert.equal(game.getRunSettlementState().securedCheckpoint.progress.stage, number);
+  game.update(0);
+  game.update(game.encounters.CONFIG.stageClear);
+  game.update(0);
+  if (reward) {
+    assert.equal(game.getCurrentView(), "stageReward");
+    assert.equal(game.chooseStageReward("unlisted"), false);
+    assert.equal(game.chooseStageReward(reward), true);
+    assert.equal(game.chooseStageReward(reward), false);
+    game.update(0);
+    assert.equal(game.getCurrentView(), "game");
+    assert.equal(game.getState().stageRuntime.definition.number, number + 1);
+    assert.equal(game.getState().bossRuntime, null);
+    assert.equal(game.enemies.length + game.hazards.length + game.bullets.length, 0);
+  }
+}
+
+test("campaign traverses 100 stages through the real checkpoint, reward and settlement states with scripted clears", () => {
+  let game = loadGame();
+  assert.equal(game.openChapter(2), false);
+  assert.equal(game.openChapter(6), false);
+  for (let first = 1; first <= 96; first += 5) {
+    launchCampaignChapter(game, first);
+    const chapter = game.getActiveStages();
+    const roster = new Set(chapter.flatMap(s => s.continuousEnemyTypes));
+    assert.equal(chapter.length, 5);
+    assert.ok(roster.size < Object.keys(game.encounters.ENEMIES).length);
+    for (let offset = 0; offset < 5; offset++) {
+      const n = first + offset;
+      assert.equal(game.getRunSettlementState().progress.stage, n);
+      for (const id of chapter[offset].continuousEnemyTypes) {
+        assert.ok((game.encounters.ENEMIES[id].campaignStage || 1) <= n);
+      }
+      const max = game.player.maxHp;
+      clearCampaignStage(game, ["repair", "salvo", "capacitor", "salvo"][offset]);
+      if (!offset) assert.equal(game.player.maxHp, max + 1);
+      if (offset === 2) assert.equal(game.pilot.shield, true);
+      assert.equal(game.getCampaignProgress().cleared, n);
+      assert.deepEqual(JSON.parse(game.storage.get("canva-war-campaign-v1")), { version: 1, cleared: n });
+    }
+    assert.equal(game.getCurrentView(), "results");
+    assert.equal(game.getLastRunSummary().outcome, first === 96 ? "CAMPAIGN CLEAR" : "CHAPTER CLEAR");
+    assert.equal(game.getLastSettlement().finalProgress.completedStages, 5);
+    assert.equal(game.getLastSettlement().finalProgress.completedWaves, 13);
+    assert.equal(game.getLastSettlement(), game.settleRun("victory"));
+    game.update(15);
+    assert.equal(game.getCurrentView(), "results");
+    game.listeners["resultsReturnButton:click"]();
+    assert.equal(game.getCurrentView(), "campaign");
+    if (first === 46) game = loadGame(Object.fromEntries(game.storage));
+  }
+  assert.equal(game.openChapter(101), false);
+  assert.deepEqual(JSON.parse(game.storage.get("canva-war-save")).progression.defeatedBosses,
+    ["boss-1", "boss-2-relay-marshal"]);
+  assert.deepEqual([...game.ownedWeaponIds()].sort(), ["comet-cannon", "flak", "helix", "needle", "prism", "starter", "twin"]);
+  assert.equal(game.ownedEquipmentIds().length, 9);
+  launchCampaignChapter(game, 1);
+  clearCampaignStage(game, "repair");
+  assert.equal(game.getCampaignProgress().cleared, 100);
+});
+
+test("campaign checkpoints unlock gear, preserve free shop choice and never restore a live Run", () => {
+  const game = loadGame();
+  assert.equal(game.ownedWeaponIds().includes("twin"), false);
+  launchCampaignChapter(game, 1);
+  clearCampaignStage(game, "salvo");
+  assert.equal(game.ownedEquipmentIds().includes("impact-liner"), false);
+  clearCampaignStage(game, "repair");
+  clearCampaignStage(game, "repair");
+  const restored = loadGame(Object.fromEntries(game.storage));
+  assert.equal(restored.getCurrentView(), "hub");
+  assert.equal(restored.getState().isGameStarted, false);
+  assert.equal(restored.getCampaignProgress().cleared, 3);
+  assert.equal(restored.ownedWeaponIds().includes("twin"), true);
+  assert.equal(restored.hasFreeWeaponChoice(), true);
+  assert.equal(restored.ownedEquipmentIds().includes("impact-liner"), true);
+  assert.equal(restored.openChapter(6), false);
+  for (let i = 0; i < 12 && game.getState().runPhase !== "WAVE_ACTIVE"; i++) {
+    game.update(0);
+    game.dismissEnemyIntroduction();
+  }
+  assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
+  game.listeners["backToHubButton:click"]();
+  game.listeners["confirmAbandonButton:click"]();
+  assert.equal(game.getLastSettlement().finalProgress.stage, 3);
+  assert.equal(game.getLastSettlement(), game.settleRun("abandon"));
+  game.listeners["resultsReturnButton:click"]();
+  launchCampaignChapter(game, 1);
+  game.takeDamage(100, "normal");
+  assert.equal(game.getLastRunSummary().endReason, "death");
+  assert.equal(game.getLastSettlement(), game.settleRun("death"));
+  assert.equal(game.getCampaignProgress().cleared, 3);
+});
+
+test("campaign pickups, deployment, pause and warp use real controls and expire at a boundary", () => {
+  const game = loadGame();
+  Object.keys(game.encounters.ENEMIES).forEach(id => game.enemyDiscovery.discover(id));
+  launchCampaignChapter(game, 1);
+  const runtime = game.getState().stageRuntime;
+  assert.match(game.getBattlefieldRuntime().definition.obstacles[0].id, /^sector-broken-ring/);
+  assert.equal(runtime.pads.length, 4);
+  const kit = game.fieldKit;
+  const drop = kind => kit.drops.push({ x: game.player.x + 20, y: game.player.y + 20, lifetime: 10, life: 10, kind });
+  drop("turret");
+  drop("haste");
+  const rate = game.activeFireRate();
+  game.update(0.01);
+  assert.equal(game.activeFireRate(), rate * 1.25);
+  assert.equal(kit.slot, "turret");
+  game.listeners.keydown({ key: "Escape" });
+  const paused = JSON.stringify(kit);
+  game.listeners.keydown({ key: "r" });
+  game.update(1);
+  assert.equal(JSON.stringify(kit), paused);
+  game.listeners.keydown({ key: "Escape" });
+  game.listeners.keydown({ key: "r" });
+  assert.equal(kit.slot, null);
+  assert.equal(kit.devices.length, 1);
+  assert.equal(game.deployKit(), false);
+  const gates = runtime.pads.filter(pad => pad.kind === "gate");
+  Object.assign(game.player, { x: gates[0].x - 20, y: gates[0].y - 20 });
+  assert.equal(game.dash(), true);
+  game.update(0.01);
+  assert.equal(game.player.x, gates[1].x - 20);
+  assert.equal(game.player.y, gates[1].y - 20);
+  drop("mine");
+  game.update(0.01);
+  assert.equal(kit.slot, "mine");
+  clearCampaignStage(game, "salvo");
+  assert.equal(kit.slot, "mine");
+  assert.equal(kit.devices.length + kit.drops.length + kit.hasteTime, 0);
+  assert.notEqual(game.getState().stageRuntime.pads, runtime.pads);
+  assert.equal(game.deployKit(), true);
+  game.takeDamage(100, "normal");
+  assert.equal(kit.devices.length, 0);
+});
+
+test("campaign upgrade input wins over a queued enemy introduction and releases it afterwards", () => {
+  const game = loadGame();
+  launchCampaignChapter(game, 1);
+  assert.equal(game.getState().runPhase, "INTRODUCTION_PENDING");
+  game.setUpgradeChoices(["heavy-shot"]);
+  game.listeners.keydown({ key: "1", repeat: false });
+  assert.equal(game.getState().isChoosingUpgrade, false);
+  game.update(0);
+  assert.equal(game.getState().runPhase, "INTRODUCTION_ACTIVE");
+});
+
 function finishWave(game) {
   game.handleLogicalWaveComplete({ projectedFill: 0.45 });
   return game.getState().runPhase;
@@ -2319,6 +2546,7 @@ test("Death Results use current-run settlement, wait for return, and retain no c
   const summary = game.getLastRunSummary();
   assert.equal(game.getCurrentView(), "results");
   assert.equal(summary.endReason, "death");
+  assert.equal(summary.bestChain, 0);
   assert.equal(summary.score, 1500);
   assert.equal(summary.pointsEarned, game.getLastSettlement().points);
   assert.equal(game.elements.resultsReturnButton.textContent, "RETURN TO HUB");
@@ -2439,6 +2667,7 @@ test("only contact policy uses generic body damage; strike and charge require co
   game.handlePlayerEnemyCollisions();
   assert.equal(game.player.hp, 4);
 
+  game.advancePilot(1);
   const interceptor = makeOverlap("interceptor");
   game.player.x = interceptor.x = 100; game.player.y = interceptor.y = 100;
   interceptor.behaviorRuntime.behaviorState = game.enemyBehaviors.STATES.CHARGE;
@@ -2446,12 +2675,301 @@ test("only contact policy uses generic body damage; strike and charge require co
   game.handlePlayerEnemyCollisions();
   assert.equal(game.player.hp, 3);
 
+  game.advancePilot(1);
   const normal = makeOverlap("normal");
   game.player.x = normal.x = 100; game.player.y = normal.y = 100;
   game.enemies.push(normal);
   game.handlePlayerEnemyCollisions();
   assert.equal(game.player.hp, 2);
   assert.equal(game.enemies.includes(normal), false);
+});
+
+test("pilot dash respects cover and pause, freezes cooldown, and avoids contact without consuming equipment", () => {
+  const game = loadGame();
+  assert.equal(game.dash(), false);
+  startGame(game);
+  game.setBattlefieldRuntime(openWorldRuntime([
+    { id: "wall", x: 880, y: 450, width: 10, height: 300, solid: true, blocksProjectiles: true }
+  ]));
+  const start = game.player.x;
+  game.keys.d = true;
+  game.listeners.keydown({ key: " ", repeat: false });
+  game.update(.04);
+  assert.ok(game.player.x > start);
+  assert.equal(game.dash(), false);
+  game.takeDamage(2, "fast");
+  assert.equal(game.player.hp, 5);
+  const enemy = makeEnemy(game, "normal", { x: game.player.x, y: game.player.y });
+  game.enemies.push(enemy);
+  game.handlePlayerEnemyCollisions();
+  assert.ok(game.enemies.includes(enemy));
+  game.enemies.length = 0;
+  const before = { ...game.pilot };
+  game.openPause();
+  game.update(3);
+  assert.deepEqual({ ...game.pilot }, before);
+  game.closePause();
+  game.update(.08);
+  assert.ok(game.player.x + game.player.width <= 880);
+  assert.ok(game.player.x + game.player.width > 870);
+  game.updateHud();
+  assert.match(game.elements.dashState.textContent, /s$/);
+  game.advancePilot(2.1);
+  game.updateHud();
+  assert.equal(game.elements.dashState.textContent, "READY");
+  assert.equal(game.dash(), true);
+});
+
+test("pilot blocks one hit per chain reward, protects against bursts and resets on a fresh Run", () => {
+  const game = loadGame();
+  startGame(game);
+  game.setState({ xpToNextLevel: 100 });
+  const kill = () => {
+    const target = makeEnemy(game, "normal", { hp: 1 });
+    game.enemies.push(target);
+    assert.equal(game.damageRegularEnemy(target, 1).killed, true);
+  };
+  for (let i = 0; i < 7; i++) kill();
+  assert.equal(game.pilot.shield, false);
+  kill();
+  assert.equal(game.pilot.shield, true);
+  assert.equal(game.getState().score, 8);
+  assert.equal(game.getState().xp, 8);
+  game.takeDamage(2, "fast");
+  game.takeDamage(1, "normal");
+  assert.equal(game.player.hp, 5);
+  assert.equal(game.pilot.shield, false);
+  game.advancePilot(.95);
+  game.takeDamage(1, "normal");
+  game.takeDamage(1, "denier-hazard");
+  assert.equal(game.player.hp, 4);
+  assert.equal(game.pilot.chain, 0);
+  kill();
+  game.advancePilot(2.4);
+  assert.equal(game.pilot.chain, 0);
+  assert.equal(game.pilot.bestChain, 8);
+  game.takeDamage(4, "normal");
+  assert.equal(game.elements.resultsChain.textContent, "BEST CHAIN  ×8");
+  const bank = game.getSaveData().progression.points;
+  const runs = game.getSaveData().statistics.totalRuns;
+  game.listeners["retryRun:click"]();
+  game.listeners["retryRun:click"]();
+  assert.equal(game.getCurrentView(), "game");
+  assert.equal(game.getSaveData().statistics.totalRuns, runs + 1);
+  assert.equal(game.getSaveData().progression.points, bank);
+  assert.equal(game.pilot.bestChain, 0);
+  assert.equal(game.pilot.shield, false);
+  assert.doesNotMatch(JSON.stringify(game.getSaveData()), /pilot|bestChain|dashTime/);
+});
+
+function enterHangarFlight(game, id) {
+  for (const type of Object.keys(game.encounters.ENEMIES)) game.enemyDiscovery.discover(type);
+  game.listeners["playButton:click"]();
+  game.listeners["ship-" + id + ":click"]();
+  game.listeners["deployButton:click"]();
+  assert.equal(game.pilot.shipId, id);
+  assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
+}
+
+test("hangar Nova fires two staggered rings using live projectiles and pauses with the arena", () => {
+  const game = loadGame();
+  enterHangarFlight(game, "nova");
+  game.pilot.energy = 100;
+  game.openPause();
+  game.listeners["powerButton:click"]();
+  assert.equal(game.pilot.energy, 100);
+  game.closePause();
+  game.listeners.keydown({ key: "e", repeat: true });
+  assert.equal(game.pilot.casts, 0);
+  game.listeners.keydown({ key: "e", repeat: false });
+  assert.equal(game.pilot.casts, 1);
+  assert.equal(game.bullets.length, 18);
+  assert.ok(game.bullets.every(shot => shot.weaponId === "nova" && shot.pierceRemaining === 2));
+  const first = game.bullets[0].attackId;
+  game.openPause();
+  game.update(0.5);
+  assert.equal(game.pilot.powerTime, 0.65);
+  game.closePause();
+  game.update(0.31);
+  assert.ok(game.bullets.some(b => b.weaponId === "nova" && b.attackId !== first));
+  game.pilot.drops.push({ kind: "energy", life: 10, x: 0, y: 0 });
+  game.clearStageRuntimeForTransition();
+  assert.equal(game.pilot.drops.length, 0);
+  assert.equal(game.pilot.powerTime, 0);
+});
+
+test("hangar Aegis protects hull and shield, then expires and resets on retry", () => {
+  const game = loadGame();
+  enterHangarFlight(game, "aegis");
+  game.player.hp = 3;
+  game.pilot.energy = 100;
+  game.pilot.shield = true;
+  game.listeners["powerButton:click"]();
+  game.takeDamage(5, "fast");
+  assert.equal(game.player.hp, 4);
+  assert.equal(game.pilot.shield, true);
+  game.advancePilot(2.41);
+  game.takeDamage(5, "fast");
+  assert.equal(game.pilot.shield, false);
+  game.advancePilot(1);
+  game.takeDamage(5, "fast");
+  assert.equal(game.getLastRunSummary().casts, 1);
+  game.listeners["retryRun:click"]();
+  assert.equal(game.pilot.shipId, "aegis");
+  assert.equal(game.pilot.casts, 0);
+  assert.equal(game.pilot.energy, 50);
+});
+
+test("hangar Comet doubles the starter cadence without rewriting its stats", () => {
+  const game = loadGame();
+  enterHangarFlight(game, "comet");
+  game.pilot.energy = 100;
+  game.listeners["powerButton:click"]();
+  game.fireWeaponAttack(0);
+  assert.equal(game.weaponRuntime.timeUntilNextShot, 1 / (2 * game.weapon.fireRate));
+  game.advancePilot(4);
+  game.weaponRuntime.timeUntilNextShot = 0;
+  game.fireWeaponAttack(0);
+  assert.equal(game.weaponRuntime.timeUntilNextShot, 1 / game.weapon.fireRate);
+});
+
+test("daily flight pins the kit, reward seed and boss entry through retry without changing arcade choices", () => {
+  const game = loadGame({}, { random: () => { throw new Error("unseeded daily draw"); } });
+  for (const type of Object.keys(game.encounters.ENEMIES)) game.enemyDiscovery.discover(type);
+  game.prepareEquipment({ armor: game.equipment.BY_SLOT.armor[0].id });
+  game.listeners["playButton:click"]();
+  game.listeners["ship-nova:click"]();
+  game.listeners["preparationBackButton:click"]();
+  game.listeners["dailyButton:click"]();
+  assert.equal(game.elements.loadoutDeck.hidden, true);
+  assert.equal(game.elements["ship-nova"].disabled, true);
+  game.listeners["deployButton:click"]();
+  function snapshot() {
+    game.startBossEncounter();
+    const { x, y } = game.getState().boss;
+    return [game.getBattlefieldRuntime().seed, game.getUpgradeRngState(), game.pilot.shipId, x, y];
+  }
+  assert.equal(game.weaponSlots[0].weaponId, "starter");
+  assert.ok(!game.equipmentRuntime.equipped.armor);
+  const first = snapshot();
+  game.takeDamage(50, "boss");
+  const log = JSON.parse(game.storage.get("canva-war-flight-log-v1"));
+  assert.equal(log.date, game.getLastRunSummary().daily.date);
+  assert.equal(log.best, 0);
+  game.listeners["retryRun:click"]();
+  assert.deepEqual(snapshot(), first);
+  game.takeDamage(50, "boss");
+  game.listeners["resultsReturnButton:click"]();
+  startGame(game);
+  assert.equal(game.pilot.shipId, "nova");
+  assert.ok(game.equipmentRuntime.equipped.armor);
+  assert.equal(game.elements.loadoutDeck.hidden, false);
+});
+
+test("daily flight and local score records are unavailable on technical routes", () => {
+  for (const search of ["?battlefieldSeed=0", "?playtest=1", "?prototype=combat-variety-v1"]) {
+    const game = loadGame({}, { search });
+    assert.equal(game.elements.dailyButton.hidden, true);
+    game.listeners["dailyButton:click"]();
+    assert.equal(game.getCurrentView(), "hub");
+    startGame(game);
+    game.takeDamage(50, "fast");
+    assert.equal(game.storage.has("canva-war-flight-log-v1"), false);
+  }
+});
+
+test("arcade record ignores broken storage, lower scores, summary replay and abandonment", () => {
+  const key = "canva-war-flight-log-v1";
+  const game = loadGame({ [key]: "{bad" });
+  startGame(game);
+  game.settlement.awardScore(game.getRunSettlementState(), "enemyKill", 60);
+  game.takeDamage(50, "fast");
+  const saved = game.storage.get(key);
+  assert.equal(JSON.parse(saved).best, 60);
+  game.listeners["resultsReturnButton:click"]();
+  assert.equal(game.elements.arcadeRecord.textContent, "BEST 60");
+  game.listeners["viewSummaryButton:click"]();
+  game.listeners["resultsReturnButton:click"]();
+  assert.equal(game.storage.get(key), saved);
+  startGame(game);
+  game.takeDamage(50, "fast");
+  assert.equal(game.storage.get(key), saved);
+  game.listeners["retryRun:click"]();
+  game.settlement.awardScore(game.getRunSettlementState(), "enemyKill", 100);
+  game.openAbandon();
+  game.abandonRun();
+  assert.equal(game.getLastRunSummary().endReason, "abandon");
+  assert.equal(game.storage.get(key), saved);
+});
+
+test("reroll offers new legal rewards once per Run and leaves the regular RNG untouched", () => {
+  const sample = () => {
+    const game = loadGame({}, { search: "?battlefieldSeed=6" });
+    startGame(game);
+    game.setState({ xp: 5 });
+    game.updateLevel();
+    const ids = () => Array.from(game.currentUpgradeChoices, reward => reward.id);
+    const old = ids(), before = game.getUpgradeRngState();
+    assert.equal(game.elements.rerollButton.disabled, false);
+    game.listeners.keydown({ key: "r", repeat: false });
+    const rerolled = ids();
+    assert.equal(rerolled.length, 3);
+    assert.equal(new Set(rerolled).size, 3);
+    assert.ok(rerolled.some(id => !old.includes(id)));
+    assert.equal(game.getUpgradeRngState(), before);
+    assert.equal(game.elements.rerollButton.disabled, true);
+    game.listeners["rerollButton:click"]();
+    assert.deepEqual(ids(), rerolled);
+    game.chooseUpgrade("1");
+    assert.equal(game.getState().isChoosingUpgrade, false);
+    game.setState({ xp: 8 });
+    game.updateLevel();
+    assert.equal(game.elements.rerollButton.disabled, true);
+    game.resetGame();
+    game.setState({ xp: 5 });
+    game.updateLevel();
+    assert.equal(game.elements.rerollButton.disabled, false);
+    return rerolled;
+  };
+  assert.deepEqual(sample(), sample());
+});
+
+test("pilot assist respects line of sight, manual aim and the existing weapon cadence", () => {
+  const game = loadGame();
+  startGame(game);
+  game.setBattlefieldRuntime(openWorldRuntime([
+    { id: "cover", x: 840, y: 555, width: 10, height: 90, solid: true, blocksProjectiles: true }
+  ]));
+  game.enemies.push(makeEnemy(game, "normal", { x: 880, y: 580 }),
+    makeEnemy(game, "normal", { x: 1480, y: 580 }));
+  game.listeners.keydown({ key: "f", repeat: false });
+  game.updateWeaponRuntime(.1);
+  assert.equal(game.bullets.length, 0);
+  game.enemies.push(makeEnemy(game, "normal", { x: 780, y: 410, width: 40, height: 40 }));
+  game.updateWeaponRuntime(.01);
+  game.updateWeaponRuntime(.01);
+  assert.equal(game.bullets.length, 1);
+  closeTo(game.bullets[0].directionY, -1);
+  game.weaponRuntime.attackHeld = true;
+  game.setMouse(550, 600);
+  game.updateWeaponRuntime(1);
+  closeTo(game.bullets[1].directionX, -1);
+  game.clearInput();
+  game.listeners["assistButton:click"]();
+  game.updateWeaponRuntime(1);
+  assert.equal(game.bullets.length, 2);
+  game.update(.1);
+  game.updateHud();
+  assert.equal(game.elements.waveValue.textContent, "SURVIVE");
+  assert.equal(game.elements.encounterBarFill.style.width, "2%");
+  assert.equal(game.getState().encounterController.waveProgressArmed, false);
+  game.enemies.length = 0;
+  game.configureWeaponLoadout(["arc-blade"]);
+  const enemy = makeEnemy(game, "normal", { x: 780, y: 370, width: 40, height: 40 });
+  game.enemies.push(enemy);
+  assert.equal(game.acquireTarget(), null);
+  enemy.y = 490;
+  closeTo(game.acquireTarget(), -Math.PI / 2);
 });
 
 test("ENTERING and RETURNING enemies cannot initiate attacks while fully offscreen", () => {
@@ -2488,20 +3006,22 @@ test("lethal Enemy hazard cleanup cannot invalidate the active hazard iteration"
   assert.equal(game.hazards.length, 0);
 });
 
-test("all ten Introduction previews use the shared renderer without gameplay or RNG side effects", () => {
+test("all eighteen Introduction previews use the shared renderer without gameplay or RNG side effects", () => {
   const rendered = loadGame(); startGame(rendered);
   const control = loadGame(); startGame(control);
   const types = Object.keys(rendered.encounters.ENEMIES);
-  assert.deepEqual(types.sort(), ["artillery", "denier", "fast", "gunner", "interceptor",
-    "normal", "support", "tank", "tether", "trapper"]);
+  assert.deepEqual(types.sort(), ["artillery", "bomber", "denier", "fast", "gunner", "helix", "interceptor",
+    "lancer", "mortar", "normal", "prowler", "reaper", "sentry", "support", "tank", "tether", "trapper", "warden"]);
   const before = JSON.stringify({ enemies: rendered.enemies, hazards: rendered.hazards,
     history: rendered.getState().encounterController.spawnHistory });
+  const silhouettes = new Set();
   for (const type of types) {
     const operations = rendered.elements.enemyIntroductionIcon.previewOperations;
     operations.length = 0;
     rendered.renderIntroductionPreview(type);
-    assert.ok(operations.some(operation => operation.method === "fillRect"), type);
-    assert.ok(operations.some(operation => operation.method === "strokeRect"), type);
+    assert.ok(operations.some(operation => operation.method === "closePath"), type);
+    assert.ok(operations.some(operation => operation.method === "fill"), type);
+    silhouettes.add(JSON.stringify(operations.filter(operation => operation.method === "lineTo")));
     if (["denier", "artillery", "trapper"].includes(type)) {
       assert.ok(operations.some(operation => operation.method === "arc"), type);
     }
@@ -2509,6 +3029,7 @@ test("all ten Introduction previews use the shared renderer without gameplay or 
       assert.ok(operations.some(operation => operation.method === "lineTo"), type);
     }
   }
+  assert.equal(silhouettes.size, types.length);
   assert.equal(JSON.stringify({ enemies: rendered.enemies, hazards: rendered.hazards,
     history: rendered.getState().encounterController.spawnHistory }), before);
   assert.equal(rendered.getState().encounterController.typeRng(),
@@ -3587,6 +4108,25 @@ test("two-slot loadout caps at two and preserves independent cooldowns across Q 
   assert.equal(game.elements.slotBRow.classList.contains("active"), false);
 });
 
+test("a held trigger follows Q while each slot keeps its own attack timer", () => {
+  const game = loadGame();
+  startGame(game);
+  game.configureWeaponLoadout(["starter", "scatter"]);
+  pressPrimary(game);
+  assert.equal(game.bullets.length, 1);
+  assert.equal(game.switchActiveWeapon(), true);
+  assert.equal(game.weaponSlots[0].runtime.attackHeld, false);
+  assert.equal(game.weaponRuntime.attackHeld, true);
+  game.updateWeaponRuntime(.01);
+  assert.equal(game.bullets.length, 6);
+  assert.equal(game.switchActiveWeapon(), true);
+  game.updateWeaponRuntime(.01);
+  assert.equal(game.bullets.length, 6);
+  releasePrimary(game);
+  game.updateWeaponRuntime(1);
+  assert.equal(game.bullets.length, 6);
+});
+
 test("Burst fires exactly three deterministic shots and pending shots clean up on death and restart", () => {
   const game = loadGame(); startGame(game);
   game.configureWeaponLoadout(["burst"]);
@@ -4160,7 +4700,8 @@ test("visible meta navigation and real clicks preserve one Shop purchase through
   buy.click();
   assert.equal(game.getSaveData().progression.points, 400);
   assert.deepEqual(Array.from(game.getSaveData().unlocks.weapons), ["starter", "scatter"]);
-  assert.match(game.elements.shopWeaponList.textContent, /ScatterOWNED/);
+  const purchased = game.elements.shopWeaponList.children.find(card => card.textContent.includes("Scatter"));
+  assert.equal(purchased.children.at(-1).textContent, "OWNED");
   assert.match(game.elements.shopFeedback.textContent, /Scatter purchased/);
   game.listeners["shopBackButton:click"]();
   assert.equal(game.getCurrentView(), "hub");
@@ -4226,7 +4767,8 @@ test("Armory renders complete canonical references for all six owned Weapons", (
 test("Armory hides locked Weapon and Combo identities until their real unlock states allow them", () => {
   const locked = loadGame();
   locked.listeners["armoryButton:click"]();
-  assert.equal(locked.elements.armoryWeaponList.children.length, 6);
+  assert.equal(locked.elements.armoryWeaponList.children.length, 12);
+  assert.equal(locked.elements.armoryWeaponList.children.filter(button => /^STAGE /.test(button.textContent)).length, 6);
   assert.equal(locked.elements.armoryWeaponList.children.filter(button => button.textContent === "???").length, 5);
   assert.doesNotMatch(locked.elements.armoryWeaponList.textContent, /Scatter|Piercer|Burst|Launcher|Arc Blade/);
 
@@ -4275,14 +4817,98 @@ test("every reachable secondary view returns through visible product navigation"
   assert.equal(game.getCurrentView(), "hub");
 });
 
-test("normal mode cannot use test Points or provisional Shop purchasing", () => {
+function shopAction(game, name) {
+  const card = game.elements.shopWeaponList.children.find(row => row.textContent.startsWith(name));
+  return card.children.at(-1);
+}
+
+test("normal Shop grants one free weapon, persists ownership and keeps test Points disabled", () => {
   const game = loadGame();
   game.listeners["testPointsButton:click"]();
   assert.equal(game.getSaveData().progression.points, 0);
   assert.equal(game.elements.playtestMetaTools.hidden, true);
   game.listeners["shopButton:click"]();
-  assert.equal(game.elements.shopWeaponList.textContent.includes("BUY"), false);
-  assert.equal(game.elements.shopWeaponList.textContent.includes("LOCKED"), true);
+  assert.equal(shopAction(game, "Starter").textContent, "OWNED");
+  assert.equal(game.elements.shopWeaponList.children.filter(row => row.textContent.includes("CLAIM")).length, 5);
+  shopAction(game, "Counter Plate").click();
+  assert.equal(game.getSaveData().unlocks.equipment.length, 0);
+  assert.match(game.elements.shopFeedback.textContent, /8 more Points/);
+  shopAction(game, "Arc Blade").click();
+  assert.equal(shopAction(game, "Arc Blade").textContent, "OWNED");
+  assert.equal(game.getSaveData().progression.points, 0);
+  assert.deepEqual(Array.from(game.getSaveData().unlocks.weapons), ["starter", "arc-blade"]);
+  const reloaded = loadGame(Object.fromEntries(game.storage));
+  reloaded.listeners["shopButton:click"]();
+  assert.doesNotMatch(reloaded.elements.shopWeaponList.textContent, /CLAIM/);
+  shopAction(reloaded, "Burst").click();
+  assert.match(reloaded.elements.shopFeedback.textContent, /12 more Points/);
+  assert.equal(reloaded.getSaveData().progression.points, 0);
+  assert.deepEqual(Array.from(reloaded.getSaveData().unlocks.weapons), ["starter", "arc-blade"]);
+  reloaded.listeners["shopBackButton:click"]();
+  reloaded.listeners["playButton:click"]();
+  assert.match(reloaded.elements.preparationSlotB.textContent, /Arc Blade/);
+  assert.equal(reloaded.elements.preparationSlotB.value, "");
+});
+
+test("the free Shop pick offers an explicit equip action and keeps both slots across navigation", () => {
+  const game = loadGame();
+  assert.equal(game.elements.shopBadge.hidden, false);
+  game.listeners["playButton:click"]();
+  assert.match(game.elements.slotIntel.textContent, /free second weapon/);
+  game.listeners["preparationShop:click"]();
+  assert.equal(game.getCurrentView(), "shop");
+  shopAction(game, "Scatter").click();
+  assert.equal(game.elements.shopBadge.hidden, true);
+  assert.equal(game.elements.preparationSlotB.value, "");
+  const equip = game.elements.shopFeedback.children.at(-1);
+  assert.equal(equip.textContent, "EQUIP IN B");
+  equip.click();
+  assert.equal(game.getCurrentView(), "preparation");
+  assert.equal(game.elements.preparationSlotA.value, "starter");
+  assert.equal(game.elements.preparationSlotB.value, "scatter");
+  assert.match(game.elements.slotIntel.textContent, /Close-range fan.*Press Q/);
+  assert.equal(game.getState().isGameStarted, false);
+
+  game.listeners["preparationSlotA:change"]({ target: { value: "scatter" } });
+  assert.match(game.elements.preparationFeedback.textContent, /Scatter is already in slot B/);
+  assert.equal(game.elements.preparationSlotA.value, "starter");
+  game.listeners["preparationShop:click"]();
+  game.listeners["shopPrepare:click"]();
+  assert.equal(game.getCurrentView(), "preparation");
+  assert.equal(game.elements.preparationSlotB.value, "scatter");
+  game.listeners["preparationShop:click"]();
+  game.listeners["shopBackButton:click"]();
+  assert.equal(game.elements.shopBadge.hidden, true);
+  game.listeners["playButton:click"]();
+  assert.equal(game.elements.preparationSlotB.value, "scatter");
+  assert.equal(game.elements.preparationFeedback.textContent, "");
+  assert.equal(loadGame({}, { search: "?playtest=1" }).elements.shopBadge.hidden, true);
+});
+
+test("normal Shop charges only the displayed price and rejects stale claim and duplicate purchase clicks", () => {
+  const game = loadGame();
+  const save = game.getSaveData();
+  save.progression.points = 20;
+  game.listeners["shopButton:click"]();
+  const staleClaim = shopAction(game, "Piercer");
+  shopAction(game, "Launcher").click();
+  staleClaim.click();
+  assert.deepEqual(Array.from(save.unlocks.weapons), ["starter", "launcher"]);
+  assert.equal(save.progression.points, 20);
+  const buy = shopAction(game, "Piercer");
+  assert.equal(buy.textContent, "BUY");
+  buy.click();
+  buy.click();
+  assert.equal(save.progression.points, 8);
+  assert.deepEqual(Array.from(save.unlocks.weapons), ["starter", "launcher", "piercer"]);
+  const boots = shopAction(game, "Phase Boots");
+  boots.click();
+  boots.click();
+  assert.equal(save.progression.points, 0);
+  assert.equal(game.elements.shopPoints.textContent, "0");
+  assert.deepEqual(Array.from(save.unlocks.equipment), ["phase-boots"]);
+  assert.deepEqual(JSON.parse(game.storage.get("canva-war-save")), JSON.parse(JSON.stringify(save)));
+  assert.equal(game.getState().isGameStarted, false);
 });
 
 test("experimental roster planning requires both flags and leaves ordinary eligibility unchanged", () => {
@@ -4317,6 +4943,50 @@ test("fixed Attempt seed reproduces the roster plan without consuming gameplay R
   assert.equal(first.getState().encounterController.typeRng(), ordinary.getState().encounterController.typeRng());
   assert.equal(first.getState().encounterController.positionRng(), ordinary.getState().encounterController.positionRng());
   assert.equal(first.getState().encounterController.comingRng(), ordinary.getState().encounterController.comingRng());
+});
+
+test("capacity A/B route is explicit, Stage 1 only, seeded, and isolated from gameplay RNG", () => {
+  const seed = 785540978;
+  const defaultSearch = `?playtest=1&battlefieldSeed=${seed}`;
+  const candidateSearch = `?playtest=1&rosterPolicy=capacity-roster-v1&battlefieldSeed=${seed}`;
+  const ordinary = loadGame({}, { search: defaultSearch }); startGame(ordinary);
+  const first = loadGame({}, { search: candidateSearch }); startGame(first);
+  const replay = loadGame({}, { search: candidateSearch }); startGame(replay);
+  assert.equal(ordinary.getAttemptRosterPlan(), null);
+  assert.deepEqual(Array.from(ordinary.getState().currentWave.eligibleEnemyTypes),
+    Array.from(ordinary.encounters.STAGES[0].continuousEligibility[0]));
+  assert.equal(first.getAttemptRosterPlan().policyVersion, "capacity-roster-v1");
+  assert.equal(first.getActiveStages().length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(first.getAttemptRosterPlan())),
+    JSON.parse(JSON.stringify(replay.getAttemptRosterPlan())));
+  assert.deepEqual(Array.from(first.getState().currentWave.eligibleEnemyTypes),
+    Array.from(replay.getState().currentWave.eligibleEnemyTypes));
+  assert.equal(first.getBattlefieldRuntime().seed, seed);
+  assert.equal(first.getUpgradeRngState(), ordinary.getUpgradeRngState());
+  assert.equal(first.getState().encounterController.typeRng(), ordinary.getState().encounterController.typeRng());
+  assert.equal(first.getState().encounterController.positionRng(), ordinary.getState().encounterController.positionRng());
+  const defaultRun = ordinary.getPlaytestTelemetry().getCurrentRun();
+  const candidateRun = first.getPlaytestTelemetry().getCurrentRun();
+  assert.deepEqual([defaultRun.activeRosterPolicy, defaultRun.attemptSeed], ["default-stage-1", seed]);
+  assert.deepEqual([candidateRun.activeRosterPolicy, candidateRun.attemptSeed], ["capacity-roster-v1", seed]);
+  assert.equal(JSON.stringify(first.getSaveData()).includes("capacity-roster-v1"), false);
+  assert.equal(first.getSaveData().statistics.totalRuns, ordinary.getSaveData().statistics.totalRuns);
+});
+
+test("unsupported capacity A/B flag combinations fail before Run creation", () => {
+  for (const search of ["?rosterPolicy=capacity-roster-v1&battlefieldSeed=6",
+    "?playtest=1&rosterPolicy=capacity-roster-v1",
+    "?playtest=1&rosterPolicy=other&battlefieldSeed=6",
+    "?playtest=1&rosterPolicy=capacity-roster-v1&battlefieldSeed=6&rosterPlan=1",
+    "?playtest=1&rosterPolicy=capacity-roster-v1&battlefieldSeed=6&multiStage=1",
+    "?playtest=1&rosterPolicy=capacity-roster-v1&battlefieldSeed=6&prototype=combat-variety-v1"]) {
+    const game = loadGame({}, { search });
+    game.listeners["playButton:click"]();
+    game.listeners["deployButton:click"]();
+    assert.equal(game.getState().isGameStarted, false, search);
+    assert.equal(game.getSaveData().statistics.totalRuns, 0, search);
+    assert.equal(game.getRosterPlanningFailure().code, "INVALID_ROSTER_POLICY_CONFIG", search);
+  }
 });
 
 test("experimental Continuous Encounter spawns stay inside every planned Wave pool", () => {
@@ -5087,6 +5757,317 @@ test("every three-Stage technical Wave spawns only its planned types", () => {
   assert.equal(game.getAttemptRosterPlan(), plan);
 });
 
+test("Stage 2 combat content uses authored eligibility, existing spawning, and the Boss checkpoint", () => {
+  const game = loadGame({}, { search: stageTwoCombatSearch });
+  startGame(game);
+  const plan = game.getAttemptRosterPlan();
+  const stageOne = JSON.stringify(plan.stages[0]);
+  const stageThree = JSON.stringify(plan.stages[2]);
+  const rewardRng = game.getUpgradeRngState();
+  enterNextRewardedTechnicalStage(game, "heavy-shot");
+  assert.equal(game.getState().stageIndex, 1);
+  assert.equal(game.getState().stageRuntime.definition.boss, "boss-1");
+  const expected = [
+    ["normal", "gunner"],
+    ["normal", "gunner", "denier"],
+    ["normal", "gunner", "denier", "support"],
+    ["normal", "gunner", "denier", "support", "fast"],
+    ["normal", "gunner", "denier", "support", "fast"]
+  ];
+  for (let waveIndex = 0; waveIndex < expected.length; waveIndex++) {
+    for (let guard = 0; guard < 12; guard++) {
+      if (game.getState().runPhase === "INTRODUCTION_PENDING") game.update(0);
+      else if (game.getState().runPhase === "INTRODUCTION_ACTIVE") game.dismissEnemyIntroduction();
+      else break;
+    }
+    assert.equal(game.getState().runPhase, "WAVE_ACTIVE");
+    assert.deepEqual(Array.from(game.getState().currentWave.eligibleEnemyTypes), expected[waveIndex]);
+    assert.deepEqual(Array.from(game.getState().currentWave.rosterPlan.plannedEligibleEnemyIds),
+      expected[waveIndex]);
+    game.enemies.length = 0;
+    for (let frame = 0; frame < 160; frame++) game.updateContinuousEncounter(0.1);
+    const spawned = [...new Set(game.enemies.map(enemy => enemy.type))];
+    assert.ok(spawned.length > 0, `Stage 2 Wave ${waveIndex + 1} should dispatch`);
+    assert.ok(spawned.every(type => expected[waveIndex].includes(type)),
+      `Stage 2 Wave ${waveIndex + 1}: ${spawned.join(", ")}`);
+    if (waveIndex === 2) {
+      game.enemies.length = 0;
+      const support = makeBehaviorEnemy(game, "support", 1200, { x: 100, y: 100 });
+      const denier = makeBehaviorEnemy(game, "denier", 1201, { x: 300, y: 100 });
+      game.enemies.push(support, denier);
+      game.updateEnemies(0.1);
+      assert.equal(support.behaviorRuntime.linkedTargetId, denier.runtimeId);
+      assert.equal(denier.behaviorRuntime.affectedBySupport, true);
+      game.enemies.length = 0;
+    }
+    game.handleLogicalWaveComplete({ projectedFill: 0 });
+  }
+  assert.equal(game.getState().runPhase, "INTERMISSION");
+  game.update(game.encounters.CONFIG.intermission);
+  assert.equal(game.getState().runPhase, "BOSS_ACTIVE");
+  assert.equal(game.getState().bossRuntime.encounterId, "boss-1");
+  assert.equal(game.getState().stageIndex, 1);
+  enterNextRewardedTechnicalStage(game, "rapid-fire");
+  assert.equal(game.getState().stageIndex, 2);
+  assert.equal(JSON.stringify(plan.stages[0]), stageOne);
+  assert.equal(JSON.stringify(plan.stages[2]), stageThree);
+  assert.equal(game.getAttemptRosterPlan(), plan);
+  assert.equal(game.getUpgradeRngState(), rewardRng);
+  assert.equal(game.enemies.length, 0);
+  assert.equal(game.hazards.length, 0);
+});
+
+test("Relay Marshal is gated to Stage 2 combat and keeps both technical placeholders intact", () => {
+  const authoredWaves = [["normal", "gunner"], ["normal", "gunner", "denier"],
+    ["normal", "gunner", "denier", "support"],
+    ["normal", "gunner", "denier", "support", "fast"],
+    ["normal", "gunner", "denier", "support", "fast"]];
+  const baselineWaves = Array.from({ length: 5 }, () =>
+    ["artillery", "denier", "gunner", "support"]);
+  for (const [search, expected] of [
+    [threeStageSearch, "boss-1"],
+    [stageTwoCombatSearch, "boss-1"],
+    [`${threeStageSearch}&stage2Boss=1`, "boss-1"],
+    [stageTwoBossSearch, "boss-2-relay-marshal"]
+  ]) {
+    const game = loadGame({}, { search });
+    startGame(game);
+    assert.equal(game.getActiveStages()[0].boss, "boss-1");
+    assert.equal(game.getActiveStages()[1].boss, expected);
+    assert.equal(game.getActiveStages()[2].boss, "boss-1");
+    assert.deepEqual(Array.from(game.getAttemptRosterPlan().stages[1].waveEligibility,
+      types => Array.from(types)), search.includes("stage2Combat=1") ? authoredWaves : baselineWaves);
+  }
+  const ordinary = loadGame();
+  startGame(ordinary);
+  assert.equal(ordinary.getActiveStages()[0].boss, "boss-1");
+});
+
+test("Relay Marshal warns once, fires a two-shot burst, and repeats without gameplay RNG", () => {
+  let randomCalls = 0;
+  const game = startRelayMarshalFixture({ random() { randomCalls++; return 0.25; } });
+  const callsBeforeCycle = randomCalls;
+  game.setBattlefieldRuntime(openWorldRuntime());
+  Object.assign(game.player, { x: 1000, y: 500 });
+  const runtime = game.getState().bossRuntime;
+  assert.equal(runtime.phase, "APPROACH");
+  assert.equal(runtime.relay.hp, 20);
+  assert.equal(game.getState().boss.hp, game.encounters.BOSSES["boss-1"].stats.hp);
+  game.updateBoss(1.49);
+  assert.equal(runtime.phase, "APPROACH");
+  game.updateBoss(0.01);
+  assert.equal(runtime.phase, "GROUND_WARNING");
+  assert.equal(runtime.hazards.length, 1);
+  assert.equal(runtime.hazards[0].phase, "TELEGRAPH");
+  game.updateBoss(0.55);
+  assert.equal(runtime.phase, "BURST_TELEGRAPH");
+  assert.equal(runtime.hazards[0].phase, "ACTIVE");
+  Object.assign(game.player, { x: 1000, y: 900 });
+  game.updateBoss(0.3);
+  assert.equal(runtime.phase, "BURST");
+  assert.equal(runtime.projectiles.length, 1);
+  game.updateBoss(0.15);
+  assert.equal(runtime.phase, "RECOVERY");
+  assert.equal(runtime.projectiles.length, 2);
+  game.updateBoss(0.8);
+  assert.equal(runtime.phase, "APPROACH");
+  game.updateBoss(1.5);
+  assert.ok(runtime.hazards.length <= 1);
+  assert.equal(runtime.phase, "GROUND_WARNING");
+  assert.equal(randomCalls, callsBeforeCycle);
+});
+
+test("Relay target takes overlapping projectile damage first and piercing cannot hit both parts", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime, body = game.getState().boss;
+  const relay = runtime.relay;
+  const piercer = makeBullet({ x: relay.x + 4, y: relay.y + 4,
+    weaponId: "piercer", damage: 3, pierce: 4 });
+  game.bullets.push(piercer);
+  game.handleBulletBossCollisions();
+  assert.equal(relay.hp, 17);
+  assert.equal(body.hp, 100);
+  assert.equal(game.bullets.includes(piercer), true);
+  game.handleBulletBossCollisions();
+  assert.equal(relay.hp, 17);
+  assert.equal(body.hp, 100);
+  game.bullets.push(makeBullet({ x: body.x + 4, y: body.y + 80,
+    weaponId: "starter", damage: 2 }));
+  game.handleBulletBossCollisions();
+  assert.equal(body.hp, 98);
+  assert.equal(relay.hp, 17);
+});
+
+test("Starter, Scatter, Burst, Launcher, and Arc Blade use Relay-first Boss hit paths", () => {
+  for (const weaponId of ["starter", "scatter", "burst", "launcher"]) {
+    const game = startRelayMarshalFixture();
+    const runtime = game.getState().bossRuntime, body = game.getState().boss;
+    const relay = runtime.relay;
+    game.bullets.push(makeBullet({ x: relay.x + 4, y: relay.y + 4,
+      weaponId, damage: 2, ...(weaponId === "launcher" ? { explosionRadius: 80 } : {}) }));
+    game.handleBulletBossCollisions();
+    assert.equal(relay.hp, 18, weaponId);
+    assert.equal(body.hp, 100, weaponId);
+  }
+  const game = startRelayMarshalFixture();
+  const body = game.getState().boss, relay = game.getState().bossRuntime.relay;
+  Object.assign(game.player, { x: body.x - 35, y: body.y + 10 });
+  game.configureWeaponLoadout(["arc-blade", "starter"]);
+  game.setMouse(relay.x + relay.width / 2, relay.y + relay.height / 2);
+  assert.equal(game.fireWeaponAttack(), true);
+  assert.ok(relay.hp < 20);
+  assert.equal(body.hp, 100);
+});
+
+test("separate explosion events remain separate damage instances across Relay destruction", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime, body = game.getState().boss;
+  const relay = runtime.relay;
+  for (let index = 0; index < 10; index++) {
+    game.resolveExplosionEvent({ x: relay.x + relay.width / 2,
+      y: relay.y + relay.height / 2, radius: 80, damage: 2, weaponId: "launcher" });
+  }
+  assert.equal(relay.hp, 0);
+  assert.equal(body.hp, 100);
+  game.resolveExplosionEvent({ x: relay.x + relay.width / 2,
+    y: relay.y + relay.height / 2, radius: 80, damage: 2, weaponId: "launcher" });
+  assert.equal(body.hp, 98);
+});
+
+test("destroying the Relay cancels its warning and active zone but preserves projectiles", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime, body = game.getState().boss;
+  game.updateBoss(1.5);
+  assert.equal(runtime.phase, "GROUND_WARNING");
+  assert.equal(runtime.hazards.length, 1);
+  const scoreBefore = game.getState().score, xpBefore = game.getState().xp;
+  const relay = game.syncRelayMarshalTarget();
+  game.bullets.push(makeBullet({ x: relay.x + 4, y: relay.y + 4,
+    weaponId: "starter", damage: 20 }));
+  game.handleBulletBossCollisions();
+  assert.equal(relay.hp, 0);
+  assert.equal(body.hp, 100);
+  assert.equal(game.getState().score, scoreBefore);
+  assert.equal(game.getState().xp, xpBefore);
+  assert.equal(runtime.hazards.length, 0);
+  assert.equal(runtime.phase, "BURST_TELEGRAPH");
+  game.updateBoss(0.3);
+  assert.equal(runtime.projectiles.length, 1);
+  game.updateBoss(0.15);
+  assert.equal(runtime.projectiles.length, 2);
+  game.updateBoss(0.8 + 1.5);
+  assert.equal(runtime.phase, "BURST_TELEGRAPH");
+  assert.equal(runtime.hazards.length, 0);
+});
+
+test("an active Relay zone stops damaging when the Relay is destroyed", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime;
+  game.updateBoss(1.5 + 0.55);
+  assert.equal(runtime.hazards[0].phase, "ACTIVE");
+  const relay = game.syncRelayMarshalTarget();
+  game.bullets.push(makeBullet({ x: relay.x + 4, y: relay.y + 4, damage: 20 }));
+  game.handleBulletBossCollisions();
+  assert.equal(runtime.hazards.length, 0);
+  const hp = game.player.hp;
+  game.updateBoss(0.25);
+  assert.equal(game.player.hp, hp);
+});
+
+test("Relay Marshal hazards and projectiles use the live Player damage path", () => {
+  const zoneGame = startRelayMarshalFixture();
+  const zoneRuntime = zoneGame.getState().bossRuntime;
+  zoneRuntime.hazards.push({ kind: "denier", phase: "ACTIVE", id: "zone-hit",
+    x: zoneGame.player.x + zoneGame.player.width / 2,
+    y: zoneGame.player.y + zoneGame.player.height / 2,
+    radius: 70, damage: 1, damageInterval: 1, remaining: 3 });
+  const zoneHp = zoneGame.player.hp;
+  zoneGame.updateBoss(1.01);
+  assert.ok(zoneGame.player.hp < zoneHp);
+  const projectileGame = startRelayMarshalFixture();
+  const projectileRuntime = projectileGame.getState().bossRuntime;
+  projectileRuntime.projectiles.push({ x: projectileGame.player.x, y: projectileGame.player.y,
+    width: 10, height: 10, directionX: 0, directionY: 0,
+    speed: 300, damage: 1, remaining: 4 });
+  const projectileHp = projectileGame.player.hp;
+  projectileGame.updateBoss(0.01);
+  assert.equal(projectileGame.player.hp, projectileHp - 1);
+  assert.equal(projectileRuntime.projectiles.length, 0);
+});
+
+test("Boss-owned projectiles obey terrain and Equipment effects do not treat Relay as a regular Enemy", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime;
+  game.setEquipment({ armor: "counter-plate", boots: "kinetic-boots", core: "relay-core" });
+  game.equipmentRuntime.counter.ready = true;
+  game.equipmentRuntime.counter.remaining = 2;
+  game.equipmentRuntime.kinetic.ready = true;
+  game.equipmentRuntime.relay.readyForSlot = 0;
+  game.setMouse(runtime.relay.x, runtime.relay.y);
+  assert.equal(game.fireWeaponAttack(), true);
+  assert.equal(runtime.relay.hp, 20);
+  assert.equal(game.getState().boss.hp, 100);
+  assert.equal(game.enemies.length, 0);
+  const projectile = { x: 300, y: 300, width: 10, height: 10,
+    directionX: 1, directionY: 0, speed: 300, damage: 1, remaining: 4 };
+  runtime.projectiles.push(projectile);
+  game.setBattlefieldRuntime(openWorldRuntime([{ id: "cover", x: 320, y: 295,
+    width: 30, height: 30, solid: true, blocksProjectiles: true }]));
+  game.updateBoss(0.1);
+  assert.equal(runtime.projectiles.includes(projectile), false);
+});
+
+test("Relay Marshal Boss death cleans owned objects and preserves Stage 2 checkpoint transition", () => {
+  for (const destroyRelayFirst of [false, true]) {
+    const game = startRelayMarshalFixture();
+    const runtime = game.getState().bossRuntime, body = game.getState().boss;
+    const relay = runtime.relay;
+    if (destroyRelayFirst) {
+      game.bullets.push(makeBullet({ x: relay.x + 4, y: relay.y + 4, damage: 20 }));
+      game.handleBulletBossCollisions();
+      assert.equal(relay.hp, 0);
+    }
+    runtime.hazards.push({ kind: "denier", phase: "ACTIVE", id: "test-zone",
+      x: 0, y: 0, radius: 70, damage: 1, damageInterval: 1, remaining: 3 });
+    runtime.projectiles.push({ x: 0, y: 0, width: 10, height: 10, remaining: 4 });
+    game.bullets.push(makeBullet({ x: body.x + 4, y: body.y + 80, damage: 100 }));
+    game.handleBulletBossCollisions();
+    assert.ok(body.hp <= 0);
+    game.completeBossEncounter();
+    assert.equal(game.getState().runPhase, "BOSS_CLEAR");
+    assert.equal(runtime.hazards.length, 0);
+    assert.equal(runtime.projectiles.length, 0);
+    assert.equal(game.getRunSettlementState().securedCheckpoint.progress.completedStages, 2);
+    game.update(0);
+    game.update(game.encounters.CONFIG.stageClear);
+    game.update(0);
+    assert.equal(game.getCurrentView(), "stageReward");
+    assert.equal(game.chooseStageReward("rapid-fire"), true);
+    game.update(0);
+    assert.equal(game.getState().stageIndex, 2);
+    assert.equal(game.getState().stageRuntime.definition.boss, "boss-1");
+    assert.equal(game.getState().bossRuntime, null);
+  }
+});
+
+test("Relay Marshal death priority prevents a simultaneous Boss clear", () => {
+  const game = startRelayMarshalFixture();
+  const runtime = game.getState().bossRuntime;
+  game.player.hp = 1;
+  Object.assign(game.getState().boss, { hp: 1 });
+  runtime.hazards.push({ kind: "denier", phase: "ACTIVE", id: "lethal-zone",
+    x: game.player.x + game.player.width / 2,
+    y: game.player.y + game.player.height / 2,
+    radius: 70, damage: 1, damageInterval: 1, remaining: 3 });
+  game.bullets.push(makeBullet({ x: game.getState().boss.x + 4,
+    y: game.getState().boss.y + 80, damage: 1 }));
+  game.update(0.01);
+  assert.equal(game.getState().isGameOver, true);
+  assert.equal(game.getState().runPhase, "RUN_DEAD");
+  assert.equal(game.getState().isBossDefeated, false);
+  assert.equal(game.getRunSettlementState().securedCheckpoint.progress.completedStages, 1);
+});
+
 test("three-Stage technical Death takes priority and Abandon uses the latest checkpoint", () => {
   for (const checkpointStage of [1, 2]) {
     const game = loadGame({}, { search: threeStageSearch });
@@ -5262,4 +6243,356 @@ test("newly eligible undiscovered enemies cannot spawn before their Wave briefin
   game.update(0);
   assert.equal(game.getState().currentEnemyIntroduction.type, "tank");
   assert.equal(game.enemyDiscovery.has("tank"), true);
+});
+
+function spawnContractGame() {
+  const game = loadGame({}, { search: "?battlefieldSeed=785540978" });
+  startGame(game);
+  const controller = game.getState().encounterController;
+  controller.combatElapsed = 5;
+  controller.normalCredit = game.continuousEncounter.CALIBRATION.creditCapFill *
+    game.continuousEncounter.capacityArea();
+  return { game, controller };
+}
+
+function comingAreaIsConserved(controller) {
+  assert.ok(Math.abs(controller.comingBudgetArea - controller.comingCommittedArea -
+    controller.comingRemainingArea - controller.comingClosedUnusedArea) < 1e-7);
+}
+
+test("Hard selection rejects a failed normal without substituting a placeable fast", () => {
+  const { game, controller } = spawnContractGame();
+  controller.typeRng = () => 0;
+  let positionDraws = 0;
+  const nextPosition = controller.positionRng;
+  controller.positionRng = () => { positionDraws++; return nextPosition(); };
+  game.setPlacementOverride((enemy, type) => type === "normal" ? false : undefined);
+  const beforeCredit = controller.normalCredit;
+  game.updateContinuousEncounter(0);
+  assert.equal(game.enemies.length, 0);
+  assert.equal(controller.normalCredit, beforeCredit);
+  assert.equal(controller.spawnHistory.length, 0);
+  assert.equal(controller.reservationsLastPulse, 0);
+  assert.equal(controller.pendingReservations.length, 0);
+  assert.equal(positionDraws, 2);
+
+  const placeable = spawnContractGame();
+  placeable.controller.typeRng = () => 0.999999;
+  placeable.game.updateContinuousEncounter(0);
+  assert.equal(placeable.game.enemies[0]?.type, "fast");
+});
+
+test("Normal placement failure retries only on later pulses and real success restores Fill", () => {
+  const { game, controller } = spawnContractGame();
+  controller.typeRng = () => 0;
+  controller.phase = "SETTLING";
+  game.setPlacementOverride(() => false);
+  for (let pulse = 0; pulse < 5; pulse++) game.updateContinuousEncounter(0.2);
+  assert.equal(controller.dispatchPulseCount, 5);
+  assert.equal(controller.reservationsLastPulse, 0);
+  assert.equal(controller.pendingReservations.length, 0);
+  assert.equal(controller.spawnHistory.length, 0);
+  assert.equal(controller.waveProgressArmed, false);
+  assert.equal(controller.waveProgressReadinessBlockedReason, "projected-fill-low");
+  const credit = controller.normalCredit;
+  game.setPlacementOverride(null);
+  game.updateContinuousEncounter(0.2);
+  assert.ok(game.enemies.length > 0);
+  assert.ok(controller.normalCredit < credit);
+  assert.ok(controller.spawnHistory.length > 0);
+});
+
+test("Coming selection failure preserves budget, then closes unused area at the active-time limit", () => {
+  const { game, controller } = spawnContractGame();
+  game.handleLogicalWaveComplete({ projectedFill: 0 });
+  game.setPlacementOverride(() => false);
+  const budget = controller.comingBudgetArea;
+  game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "WAVE_COMING");
+  assert.equal(controller.comingRemainingArea, budget);
+  assert.equal(controller.comingCommittedArea, 0);
+  assert.equal(controller.comingClosedUnusedArea, 0);
+  for (let pulse = 1; pulse < 20; pulse++) game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "SETTLING");
+  assert.equal(controller.comingClosureReason, "no-durable-spawn-progress");
+  assert.equal(controller.comingClosedUnusedArea, budget);
+  comingAreaIsConserved(controller);
+});
+
+test("Coming at the managed cap waits through the stall window and then closes", () => {
+  const { game, controller } = spawnContractGame();
+  const camera = game.getCameraRuntime();
+  const definition = game.encounters.ENEMIES.normal;
+  for (let index = 0; index < 40; index++) {
+    game.enemies.push(makeBehaviorEnemy(game, "normal", index + 1, {
+      x: camera.x + 200, y: camera.y + 200,
+      visualWidth: definition.visualWidth, visualHeight: definition.visualHeight,
+      hasEnteredViewport: true
+    }));
+  }
+  const viewport = { x: camera.x, y: camera.y, width: 800, height: 600 };
+  const fill = game.continuousEncounter.computeFill(game.enemies, viewport);
+  game.handleLogicalWaveComplete(fill);
+  const budget = controller.comingBudgetArea;
+  for (let pulse = 0; pulse < 19; pulse++) game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "WAVE_COMING");
+  assert.equal(controller.comingRemainingArea, budget);
+  game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "SETTLING");
+  assert.equal(controller.comingClosedUnusedArea, budget);
+  comingAreaIsConserved(controller);
+});
+
+test("partial Coming delivery records durable area and separately closes the unused balance", () => {
+  const { game, controller } = spawnContractGame();
+  game.handleLogicalWaveComplete({ projectedFill: 0 });
+  controller.typeRng = () => 0;
+  let placementCalls = 0;
+  game.setPlacementOverride(() => ++placementCalls === 1 ? undefined : false);
+  game.updateContinuousEncounter(0.15);
+  assert.equal(game.enemies.length, 1);
+  const committed = controller.comingCommittedArea;
+  assert.ok(committed > 0);
+  comingAreaIsConserved(controller);
+  for (let pulse = 0; pulse < 20; pulse++) game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "SETTLING");
+  assert.equal(controller.comingCommittedArea, committed);
+  assert.equal(controller.comingClosedUnusedArea, controller.comingBudgetArea - committed);
+  comingAreaIsConserved(controller);
+});
+
+test("pending Coming introduction pauses the clock and cancellation refunds without progress", () => {
+  const { game, controller } = spawnContractGame();
+  game.handleLogicalWaveComplete({ projectedFill: 0 });
+  const area = game.continuousEncounter.visualArea(game.encounters.ENEMIES.normal);
+  controller.comingCredit = area;
+  controller.comingNoProgressDuration = 2.8;
+  const reservation = game.continuousEncounter.commitSpawn(controller, "normal", area);
+  const pending = { reservation, enemy: { type: "normal", x: -1000, y: -1000,
+    ...game.encounters.ENEMIES.normal.stats,
+    visualWidth: game.encounters.ENEMIES.normal.visualWidth,
+    visualHeight: game.encounters.ENEMIES.normal.visualHeight } };
+  controller.pendingReservations.push(pending);
+  game.setPendingSpawnReservation(pending);
+  game.setState({ runPhase: "INTRODUCTION_ACTIVE" });
+  game.update(2);
+  assert.equal(controller.comingNoProgressDuration, 2.8);
+  assert.equal(game.continuousEncounter.closeComingUnused(controller, "pending"), false);
+  game.cancelPendingContinuousSpawn();
+  assert.equal(reservation.status, "CANCELED");
+  assert.equal(controller.comingCommittedArea, 0);
+  assert.equal(controller.comingRemainingArea, controller.comingBudgetArea);
+  assert.equal(controller.comingNoProgressDuration, 2.8);
+  game.cancelPendingContinuousSpawn();
+  comingAreaIsConserved(controller);
+
+  game.setState({ runPhase: "WAVE_ACTIVE" });
+  game.setPlacementOverride(() => false);
+  game.updateContinuousEncounter(0.2);
+  assert.equal(controller.phase, "SETTLING");
+  assert.equal(controller.comingClosedUnusedArea, controller.comingBudgetArea);
+  assert.equal(game.enemies.length, 0);
+
+  game.continuousEncounter.beginWaveComing(controller, 0, () => 0.5);
+  controller.comingCredit = area;
+  const revalidatedReservation = game.continuousEncounter.commitSpawn(controller, "normal", area);
+  const revalidated = { reservation: revalidatedReservation,
+    enemy: { ...pending.enemy, x: -1000, y: -1000 } };
+  controller.pendingReservations.push(revalidated);
+  assert.equal(game.finalizeContinuousSpawn(revalidated), false);
+  assert.equal(revalidatedReservation.status, "CANCELED");
+  assert.equal(controller.pendingReservations.length, 0);
+  assert.equal(controller.comingCommittedArea, 0);
+  assert.equal(game.enemies.length, 0);
+  comingAreaIsConserved(controller);
+});
+
+test("matching seeds replay Type and Position draws without failed-Type recency", () => {
+  function trace(override) {
+    const { game, controller } = spawnContractGame();
+    const typeDraws = [], positionDraws = [];
+    const typeRng = controller.typeRng, positionRng = controller.positionRng;
+    controller.typeRng = () => { const draw = typeRng(); typeDraws.push(draw); return draw; };
+    controller.positionRng = () => { const draw = positionRng(); positionDraws.push(draw); return draw; };
+    game.setPlacementOverride(override);
+    for (let pulse = 0; pulse < 3; pulse++) game.updateContinuousEncounter(0.2);
+    return { typeDraws, positionDraws, history: Array.from(controller.spawnHistory),
+      spawned: Array.from(game.enemies, enemy => enemy.type) };
+  }
+  const failed = trace(() => false);
+  assert.deepEqual(trace(() => false), failed);
+  assert.deepEqual(failed.history, []);
+  assert.equal(failed.positionDraws.length, failed.typeDraws.length * 2);
+  const placed = trace(() => undefined);
+  assert.equal(placed.typeDraws[0], failed.typeDraws[0]);
+  assert.deepEqual(placed.positionDraws.slice(0, 2), failed.positionDraws.slice(0, 2));
+  assert.ok(placed.history.length > 0);
+});
+
+test("Coming stall closure retains Settling arming and final-Wave Boss transition", () => {
+  const { game, controller } = spawnContractGame();
+  game.handleLogicalWaveComplete({ projectedFill: 0 });
+  game.setPlacementOverride(() => false);
+  for (let pulse = 0; pulse < 20; pulse++) game.updateContinuousEncounter(0.15);
+  assert.equal(controller.phase, "SETTLING");
+  // Supply an actual visible field at the readiness band; the controller still
+  // computes Fill, N_ref and the stable-time gate through its production update.
+  const camera = game.getCameraRuntime();
+  const definition = game.encounters.ENEMIES.normal;
+  for (let index = 0; index < 30; index++) {
+    game.enemies.push(makeBehaviorEnemy(game, "normal", index + 1, {
+      x: camera.x + 200, y: camera.y + 200,
+      visualWidth: definition.visualWidth, visualHeight: definition.visualHeight,
+      hasEnteredViewport: true
+    }));
+  }
+  game.updateContinuousEncounter(0.25);
+  assert.equal(controller.waveProgressArmed, false);
+  game.updateContinuousEncounter(0.25);
+  assert.equal(controller.phase, "NORMAL");
+  assert.equal(controller.waveProgressArmed, true);
+  assert.ok(controller.nRef > 0);
+  game.startWave(4);
+  game.handleLogicalWaveComplete({ projectedFill: 0.2 });
+  assert.equal(game.getState().runPhase, "INTERMISSION");
+  game.update(game.encounters.CONFIG.intermission);
+  assert.equal(game.getState().runPhase, "BOSS_ACTIVE");
+});
+
+function campaignShotFixture(id) {
+  const game = loadGame();
+  startGame(game);
+  game.setBattlefieldRuntime(openWorldRuntime());
+  game.configureWeaponLoadout([id, "starter"]);
+  game.enemies.length = 0;
+  game.bullets.length = 0;
+  Object.assign(game.player, { x: 100 - game.player.width / 2, y: 200 - game.player.height / 2 });
+  return game;
+}
+
+test("Campaign projectile attacks connect all six weapons to regular damage and preserve fire cadence", () => {
+  for (const [id, damage] of [["twin", 2.2], ["needle", 2.1 * (1 + .7 * 77 / 340)],
+    ["flak", 2.6], ["helix", 2.7], ["comet-cannon", 3], ["prism", 3]]) {
+    const game = campaignShotFixture(id);
+    const enemy = makeEnemy(game, "normal", { x: 180, y: 180, hp: 100 });
+    game.enemies.push(enemy);
+    assert.equal(game.fireWeaponAttack(0), true, id);
+    assert.equal(game.fireWeaponAttack(0), false, id);
+    closeTo(game.weaponRuntime.timeUntilNextShot, 1 / game.weapon.fireRate);
+    assert.equal(game.bullets.length, game.weapon.projectileCount);
+    game.updateBullets(.5);
+    game.handleBulletEnemyCollisions();
+    closeTo(enemy.hp, 100 - damage);
+    game.updateBullets(1);
+    assert.equal(game.bullets.length, 0);
+    closeTo(enemy.hp, 100 - damage);
+  }
+});
+
+test("Campaign projectile Focusing Core charges only a committed attack including its Flak afterburst", () => {
+  const game = campaignShotFixture("flak");
+  game.setBuildState({ weaponEvolutionByWeaponId: { flak: "afterburst" } });
+  game.setEquipment({ core: "focusing-core" });
+  game.equipment.onSkill(game.equipmentRuntime);
+  const core = game.equipmentRuntime.campaign["focusing-core"];
+  game.weaponRuntime.timeUntilNextShot = 1;
+  assert.equal(game.fireWeaponAttack(0), false);
+  assert.equal(core.ready, true);
+  game.weaponRuntime.timeUntilNextShot = 0;
+  assert.equal(game.fireWeaponAttack(0), true);
+  assert.equal(core.ready, false);
+  closeTo(game.bullets[0].damage, 2.6 * 1.2);
+  closeTo(game.weapon.damage, 2.6);
+  const enemy = makeEnemy(game, "normal", { x: 180, y: 180, hp: 100 });
+  game.enemies.push(enemy);
+  game.updateBullets(.2);
+  closeTo(enemy.hp, 100 - 2.6 * 1.2);
+  const timer = game.bullets.find(shot => shot.campaignPart === "afterburst");
+  const delay = timer.delayRemaining;
+  game.openPause();
+  game.update(1);
+  closeTo(timer.delayRemaining, delay);
+  game.closePause();
+  game.switchActiveWeapon();
+  game.setBuildState({});
+  game.updateBullets(.4);
+  closeTo(enemy.hp, 100 - 2.6 * 1.2 * 1.5);
+  assert.equal(game.bullets.length, 0);
+  game.weaponRuntime.timeUntilNextShot = 0;
+  game.fireWeaponAttack(0);
+  closeTo(game.bullets[0].damage, 2);
+});
+
+test("Campaign projectile Focusing Core applies once to legacy committed Burst shots", () => {
+  const game = campaignShotFixture("burst");
+  game.setEquipment({ core: "focusing-core" });
+  game.equipment.onSkill(game.equipmentRuntime);
+  assert.equal(game.fireWeaponAttack(0), true);
+  game.updateWeaponRuntime(.22);
+  assert.equal(game.bullets.length, 3);
+  for (const shot of game.bullets) closeTo(shot.damage, 2 * 1.2);
+});
+
+test("Campaign projectile terrain reflections, delayed damage and stage cleanup use production owners", () => {
+  const game = campaignShotFixture("prism");
+  game.setBattlefieldRuntime(openWorldRuntime([
+    { x: 204, y: 50, width: 10, height: 300, solid: true, blocksProjectiles: true }
+  ]));
+  const behind = makeEnemy(game, "normal", { x: 227, y: 180, hp: 100 });
+  const banked = makeEnemy(game, "normal", { x: 30, y: 180, hp: 100 });
+  game.enemies.push(behind, banked);
+  game.fireWeaponAttack(0);
+  game.updateBullets(.6);
+  closeTo(banked.hp, 100 - 3 * .85);
+  assert.equal(behind.hp, 100);
+  const comet = campaignShotFixture("comet-cannon");
+  const victim = makeEnemy(comet, "normal", { x: 205, y: 225, hp: 100 });
+  comet.enemies.push(victim);
+  comet.fireWeaponAttack(0);
+  comet.updateBullets(.4);
+  assert.ok(comet.bullets.some(shot => shot.campaignPart === "node"));
+  comet.updateBullets(.2);
+  closeTo(victim.hp, 98.5);
+  comet.updateBullets(.2);
+  assert.ok(comet.bullets.some(shot => shot.campaignPart === "node"));
+  comet.clearStageRuntimeForTransition();
+  assert.equal(comet.bullets.length, 0);
+  assert.equal(comet.weaponEffects.length, 0);
+});
+
+test("Campaign projectile piercing a Relay cannot strike its overlapping Boss body", () => {
+  const game = startRelayMarshalFixture();
+  game.configureWeaponLoadout(["needle"]);
+  const { boss, bossRuntime } = game.getState();
+  const relay = bossRuntime.relay;
+  const hpBefore = boss.hp;
+  Object.assign(game.player, { x: boss.x - 60 - game.player.width / 2,
+    y: relay.y + relay.height / 2 - game.player.height / 2 });
+  assert.equal(game.fireWeaponAttack(0), true);
+  game.updateBullets(65 / 840);
+  assert.equal(relay.hp, relay.maxHp);
+  assert.equal(boss.hp, hpBefore);
+  game.updateBullets(.1);
+  game.handleBulletBossCollisions();
+  const distance = relay.x - (boss.x - 60) - 3;
+  closeTo(relay.hp, relay.maxHp - 2.1 * (1 + .7 * distance / 340));
+  assert.equal(boss.hp, hpBefore);
+  game.updateBullets(.2);
+  assert.equal(boss.hp, hpBefore);
+});
+
+test("Campaign projectile resolves a hull hit if the Relay moves out of the shot's path", () => {
+  const game = startRelayMarshalFixture();
+  game.configureWeaponLoadout(["needle"]);
+  const { boss, bossRuntime } = game.getState();
+  const relay = bossRuntime.relay, hpBefore = boss.hp;
+  Object.assign(game.player, { x: boss.x - 60 - game.player.width / 2,
+    y: relay.y + relay.height / 2 - game.player.height / 2 });
+  game.fireWeaponAttack(0);
+  game.updateBullets(65 / 840);
+  assert.equal(boss.hp, hpBefore);
+  boss.y -= relay.height;
+  game.updateBullets(.1);
+  assert.equal(relay.hp, relay.maxHp);
+  closeTo(boss.hp, hpBefore - 2.1 * (1 + .7 * 65 / 340));
 });

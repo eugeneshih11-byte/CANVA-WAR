@@ -87,6 +87,10 @@
     return (definitionOf(battlefield)?.obstacles || []).filter(obstacle => obstacle.solid);
   }
 
+  // Only generated and fallback definitions are deeply frozen by this module.
+  // Keep their collision lists private so callers can still edit solidObstacles() results.
+  const collisionSolids = new WeakMap();
+
   function blockingProjectileObstacles(battlefield) {
     return (definitionOf(battlefield)?.obstacles || []).filter(obstacle => obstacle.blocksProjectiles);
   }
@@ -99,7 +103,11 @@
   }
 
   function firstSolidCollision(body, battlefield) {
-    return solidObstacles(battlefield).find(obstacle => overlaps(body, obstacle)) || null;
+    const obstacles = collisionSolids.get(definitionOf(battlefield)) || solidObstacles(battlefield);
+    for (let i = 0; i < obstacles.length; i++) {
+      if (overlaps(body, obstacles[i])) return obstacles[i];
+    }
+    return null;
   }
 
   function isStaticPositionValid(body, battlefield) {
@@ -731,6 +739,7 @@
   }
 
   function runtimeFor(source, seed, definition, attemptCount, usedFallback) {
+    collisionSolids.set(definition, solidObstacles(definition));
     return { id: source.id, seed: normalizeSeed(seed), definition, sourceDefinition: source,
       navigationCache: new Map(), generation: { attemptCount, usedFallback } };
   }
@@ -756,6 +765,12 @@
   }
 
   function createRuntime(id, options = {}) {
+    if (options.sector) {
+      const source = getDefinition(id);
+      const authored = options.sector;
+      const runtime = runtimeFor(source, options.seed, authored, 1, false);
+      if (validateGeneratedBattlefield(runtime, options.actorFootprints).valid) return runtime;
+    }
     return generateBattlefield(id, options.seed, options);
   }
 

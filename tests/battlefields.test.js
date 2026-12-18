@@ -87,6 +87,33 @@ test("bounded generation has a deterministic, derived and valid fallback", () =>
   assert.ok(first.definition.obstacles.every(obstacle => obstacle.x !== 110 && obstacle.y !== 120));
 });
 
+test("generated collision queries stay isolated from mutable public lists and other fields", () => {
+  const regular = generated(12345);
+  const fallback = generated(9, { maxAttempts: 0 });
+  for (const runtime of [regular, fallback]) {
+    const obstacle = runtime.definition.obstacles[0];
+    const body = { x: obstacle.x, y: obstacle.y, width: 1, height: 1 };
+    const solids = Battlefields.solidObstacles(runtime);
+    solids.length = 0;
+    assert.equal(Battlefields.solidObstacles(runtime)[0], obstacle);
+    assert.equal(Battlefields.firstSolidCollision(body, runtime), obstacle);
+    assert.equal(Battlefields.firstSolidCollision(body, runtime.definition), obstacle);
+    assert.equal(Battlefields.firstSolidCollision(body, { definition: { obstacles: [] } }), null);
+  }
+});
+
+test("custom fields keep collision order and observe edits inside a frozen obstacle list", () => {
+  const body = { x: 20, y: 20, width: 20, height: 20 };
+  const first = { ...body, solid: false };
+  const second = { ...body, solid: true };
+  const field = testField({ width: 100, height: 100 }, Object.freeze([first, second]));
+  assert.equal(Battlefields.firstSolidCollision(body, field), second);
+  first.solid = true;
+  assert.equal(Battlefields.firstSolidCollision(body, field), first);
+  field.obstacles = [];
+  assert.equal(Battlefields.firstSolidCollision(body, field), null);
+});
+
 test("swept collision blocks high-speed tunneling and preserves a legal slide axis", () => {
   const battlefield = testField({ width: 800, height: 600 }, [
     { id: "cover", x: 110, y: 120, width: 240, height: 60, solid: true, blocksProjectiles: true }

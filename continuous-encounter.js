@@ -27,6 +27,8 @@
     normalDispatchInterval: 0.20,
     comingDispatchMaximum: 3,
     comingDispatchInterval: 0.15,
+    // Provisional technical bound; playtest data must inform final Coming pacing.
+    comingNoProgressLimit: 3.0,
     maxManagedRegularEnemies: 40,
     progressReadinessDuration: 0.5,
     openingRamp: Object.freeze([
@@ -65,12 +67,15 @@
     radius = STRUCTURE.playerSpawnExclusionRadius) => width * height - Math.PI * radius * radius;
   const visualArea = dimensions => Math.max(0, dimensions.visualWidth ?? dimensions.width ?? 0) *
     Math.max(0, dimensions.visualHeight ?? dimensions.height ?? 0);
+  // Keep the existing calibration for legacy roles. New specialist definitions
+  // supply their own concurrency cap to both planning and live dispatch.
+  const mechanicCap = (type, definition) => CALIBRATION.mechanicCaps[type] ?? definition?.mechanicSafetyCap;
   // Optimistic static capacity only: placement, spacing and live behavior can reduce achieved Fill.
   function maximumPoolFill(types, definitions) {
     const areas = [];
     for (const type of types) {
       const area = visualArea(definitions[type]);
-      const configuredCap = CALIBRATION.mechanicCaps[type];
+      const configuredCap = mechanicCap(type, definitions[type]);
       const cap = Number.isFinite(configuredCap)
         ? Math.max(0, Math.trunc(configuredCap)) : CALIBRATION.maxManagedRegularEnemies;
       for (let count = 0; count < cap; count++) areas.push(area);
@@ -189,7 +194,7 @@
       if (introduced && definition.requiresIntroduction && !introduced.has(type) && introduced.pendingType !== type) {
         // Introduction is a hold, not an exclusion; selector may still commit this type.
       }
-      const cap = CALIBRATION.mechanicCaps[type];
+      const cap = mechanicCap(type, definition);
       if (Number.isFinite(cap) && (counts[type] || 0) >= cap) return false;
       return candidateFits(projectedFill, visualArea(definition), capacity);
     });
@@ -216,6 +221,9 @@
       comingBudgetArea: 0,
       comingRemainingArea: 0,
       comingCommittedArea: 0,
+      comingClosedUnusedArea: 0,
+      comingNoProgressDuration: 0,
+      comingClosureReason: null,
       settlingDuration: 0,
       waveProgressReadinessStableTime: 0,
       waveProgressReadinessBlockedReason: "opening-ramp",
@@ -298,6 +306,9 @@
     controller.comingBudgetArea = budget;
     controller.comingRemainingArea = budget;
     controller.comingCommittedArea = 0;
+    controller.comingClosedUnusedArea = 0;
+    controller.comingNoProgressDuration = 0;
+    controller.comingClosureReason = null;
     controller.comingCredit = 0;
     controller.dispatchPulseCooldown = 0;
     resetProgressReadiness(controller, "wave-transition");
@@ -332,9 +343,22 @@
     return true;
   }
 
-  function establishSpawn(reservation) {
+  function establishSpawn(controller, reservation) {
     if (!reservation || reservation.status !== "PENDING") return false;
     reservation.status = "ESTABLISHED";
+    if (reservation.phase === PHASES.WAVE_COMING) controller.comingNoProgressDuration = 0;
+    return true;
+  }
+
+  // Committed area includes live PENDING reservations until establishment or refund.
+  // Closing is permitted only after those reservations resolve, so the captured budget
+  // always equals committed (including pending) + remaining + deliberately unused area.
+  function closeComingUnused(controller, reason) {
+    if (controller.phase !== PHASES.WAVE_COMING || controller.pendingReservations.length ||
+        controller.comingRemainingArea <= EPSILON) return false;
+    controller.comingClosedUnusedArea += controller.comingRemainingArea;
+    controller.comingRemainingArea = 0;
+    controller.comingClosureReason = reason;
     return true;
   }
 
@@ -423,6 +447,12 @@
     controller.dispatchPulseCooldown = Math.max(0, controller.dispatchPulseCooldown - dt);
     if (controller.phase === PHASES.WAVE_COMING) {
       controller.comingPeakProjectedFill = Math.max(controller.comingPeakProjectedFill, fill.projectedFill);
+      if (!controller.pendingReservations.length) {
+        controller.comingNoProgressDuration += dt;
+        if (controller.comingNoProgressDuration + EPSILON >= CALIBRATION.comingNoProgressLimit) {
+          closeComingUnused(controller, "no-durable-spawn-progress");
+        }
+      }
     }
     addCredit(controller, deltaTime, fill.capacityArea);
     controller.normalRefillEnabled = shouldEnableNormalRefill(fill.projectedFill, controller.normalRefillEnabled);
@@ -441,6 +471,7 @@
     }
     if (controller.phase === PHASES.WAVE_COMING && controller.comingRemainingArea <= EPSILON &&
         !controller.pendingReservations.length) {
+      controller.comingClosureReason ||= "budget-exhausted";
       controller.phase = PHASES.SETTLING;
       controller.settlingDuration = 0;
       resetProgressReadiness(controller, controller.waveIndex === 0 ? "opening-ramp" : "ready-stabilizing");
@@ -449,10 +480,11 @@
   }
 
   const api = Object.freeze({ STRUCTURE, CALIBRATION, PHASES, LIFECYCLES,
-    capacityArea, visualArea, maximumPoolFill, visualRect, intersectionArea, isFullyInside,
+    capacityArea, visualArea, maximumPoolFill, mechanicCap, visualRect, intersectionArea, isFullyInside,
     minimumSpawnCenterDistance, distanceBandPixels, computeFill, shouldEnableNormalRefill,
     candidateFits, createSeededRng, spawnWeight, selectType, legalTypes, createController,
     addCredit, armProgress, resetProgressReadiness, recordKill, beginWaveComing, commitSpawn, cancelSpawn, establishSpawn,
+    closeComingUnused,
     openingRampComplete, progressReadiness, canArmProgress, effectiveNormalTarget, dispatchPolicy, canDispatchPulse, recordDispatchPulse,
     isManagedRegularEnemy, managedRegularEnemyCount, canReserveManagedEnemy,
     updateLifecycle, updateController });

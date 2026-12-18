@@ -46,6 +46,17 @@
   const THREE_STAGE_TECHNICAL_ENEMIES = freeze(["normal", "fast", "tank", "interceptor",
     "denier", "support", "gunner", "artillery", "trapper", "tether"]);
   const THREE_STAGE_TECHNICAL_RUN_ID = "run-1-three-stage-technical";
+  // Authored Stage 2 content for the existing technical Run only. Eligibility does
+  // not reserve a spawn or change Continuous Encounter's Type selection.
+  const STAGE_TWO_COMBAT_WAVES = freeze([
+    ["normal", "gunner"],
+    ["normal", "gunner", "denier"],
+    ["normal", "gunner", "denier", "support"],
+    ["normal", "gunner", "denier", "support", "fast"],
+    ["normal", "gunner", "denier", "support", "fast"]
+  ]);
+  const STAGE_TWO_COMBAT_PROFILE = "stage2-combat-v1";
+  const STAGE_TWO_BOSS_PROFILE = "stage2-combat-boss2-v1";
 
   function isEnabled(search = "") {
     try {
@@ -72,6 +83,20 @@
     try {
       return isStageRewardEnabled(search) &&
         new URLSearchParams(search).get("threeStage") === "1";
+    } catch { return false; }
+  }
+
+  function isStageTwoCombatEnabled(search = "") {
+    try {
+      return isThreeStageEnabled(search) &&
+        new URLSearchParams(search).get("stage2Combat") === "1";
+    } catch { return false; }
+  }
+
+  function isStageTwoBossEnabled(search = "") {
+    try {
+      return isStageTwoCombatEnabled(search) &&
+        new URLSearchParams(search).get("stage2Boss") === "1";
     } catch { return false; }
   }
 
@@ -109,12 +134,17 @@
     }]);
   }
 
-  function createThreeStageTechnicalFixture(stageOneDefinition, runDefinitions) {
+  function createThreeStageTechnicalFixture(stageOneDefinition, runDefinitions,
+      { stageTwoCombat = false, stageTwoBoss = false } = {}) {
     if (!stageOneDefinition || !runDefinitions?.createRegistry) {
       fail("MISSING_THREE_STAGE_DEFINITION", "three-Stage technical definitions are unavailable");
     }
+    if (stageTwoBoss && !stageTwoCombat) {
+      fail("INVALID_STAGE_TWO_BOSS_CONFIG", "Relay Marshal requires the authored Stage 2 combat fixture");
+    }
     const runtimeStages = freeze([stageOneDefinition,
-      { ...stageOneDefinition, id: "stage-2-technical", technicalOnly: true },
+      { ...stageOneDefinition, id: "stage-2-technical", technicalOnly: true,
+        ...(stageTwoBoss ? { boss: "boss-2-relay-marshal" } : {}) },
       { ...stageOneDefinition, id: "stage-3-technical", technicalOnly: true }]);
     const stages = runtimeStages.map((definition, index) => ({
       id: definition.id, battlefieldId: definition.battlefieldId, bossId: definition.boss,
@@ -125,13 +155,21 @@
       minRosterSize: index === 0 ? 3 : 4, maxRosterSize: index === 0 ? 3 : 4,
       progressiveWaves: true, minimumWaveRosterSize: index === 0 ? 2 : 4
     }));
-    const registry = runDefinitions.createRegistry({
-      runs: [{ id: THREE_STAGE_TECHNICAL_RUN_ID, version: "1",
+    const run = { id: THREE_STAGE_TECHNICAL_RUN_ID, version: "1",
         stageIds: stages.map(stage => stage.id), eligibleEnemyIds: THREE_STAGE_TECHNICAL_ENEMIES,
-        rosterSize: 7, strictGlobalSubset: true, requireCoverage: true }],
-      stages
-    });
-    return freeze({ runId: THREE_STAGE_TECHNICAL_RUN_ID, registry, runtimeStages });
+        rosterSize: 7, strictGlobalSubset: true, requireCoverage: true };
+    const baseRegistry = runDefinitions.createRegistry({ runs: [run], stages });
+    const registry = stageTwoCombat ? runDefinitions.createRegistry({
+      runs: [{ ...run, version: stageTwoBoss ? STAGE_TWO_BOSS_PROFILE : STAGE_TWO_COMBAT_PROFILE }],
+      stages: stages.map((stage, index) => index === 1 ? {
+        ...stage, eligibleEnemyIds: STAGE_TWO_COMBAT_WAVES.at(-1),
+        minRosterSize: 5, maxRosterSize: 5, minimumWaveRosterSize: 2,
+        waveEligibleCounts: STAGE_TWO_COMBAT_WAVES.map(types => types.length)
+      } : stage)
+    }) : baseRegistry;
+    return freeze({ runId: THREE_STAGE_TECHNICAL_RUN_ID, registry, runtimeStages,
+      ...(stageTwoCombat ? { stageTwoCombat, baseRegistry } : {}),
+      ...(stageTwoBoss ? { stageTwoBoss } : {}) });
   }
 
   function createThreeStageTechnicalPlan({ fixture, catalog, battlefields, bosses,
@@ -139,11 +177,80 @@
     if (!fixture || !runDefinitions?.preflightAttempt) {
       fail("MISSING_THREE_STAGE_DEFINITION", "three-Stage technical preflight is unavailable");
     }
-    const { plan } = runDefinitions.preflightAttempt({ registry: fixture.registry,
-      runId: fixture.runId, catalog, battlefields, bosses, continuous, planner, seed });
+    const preflightOptions = { registry: fixture.registry,
+      runId: fixture.runId, catalog, battlefields, bosses, continuous, planner, seed };
+    if (fixture.stageTwoCombat) {
+      if (!runDefinitions.toPlannerInput || !planner?.generateAttemptRosterPlan) {
+        fail("MISSING_THREE_STAGE_DEFINITION", "Stage 2 technical planning dependencies are unavailable");
+      }
+      const stageId = fixture.runtimeStages[1].id;
+      const roster = STAGE_TWO_COMBAT_WAVES.at(-1);
+      let candidate = null;
+      try {
+        const baseline = runDefinitions.preflightAttempt({
+          ...preflightOptions, registry: fixture.baseRegistry }).plan;
+        const covered = new Set([...roster, ...baseline.stages[0].roster,
+          ...baseline.stages[2].roster]);
+        if (roster.every(type => baseline.runRoster.includes(type)) &&
+            baseline.runRoster.every(type => covered.has(type))) candidate = baseline;
+      } catch {
+        // The old technical pool can fail its own Fill preflight. The authored
+        // Stage 2 registry below remains the authority for this opt-in route.
+      }
+      candidate ||= planner.generateAttemptRosterPlan(runDefinitions.toPlannerInput({
+        registry: fixture.registry, runId: fixture.runId, catalog, seed }));
+      const stages = candidate.stages.map(stage => stage.stageId === stageId
+        ? { ...stage, roster: [...roster], waveEligibility: STAGE_TWO_COMBAT_WAVES.map(types => [...types]) }
+        : stage);
+      // Keep the seeded Stage 1/3 choices. Submit the authored Stage 2 result
+      // through the formal registry so its pool, progression, coverage and ID
+      // are checked against the complete technical Attempt plan.
+      const authoredPlanner = { generateAttemptRosterPlan: () => ({
+        runId: candidate.runId, seed: candidate.seed, runRoster: candidate.runRoster, stages
+      }) };
+      const { plan: validated } = runDefinitions.preflightAttempt({
+        ...preflightOptions, registry: fixture.registry, planner: authoredPlanner });
+      const contentPlan = freeze({ ...validated,
+        experimentId: fixture.stageTwoBoss ? STAGE_TWO_BOSS_PROFILE : STAGE_TWO_COMBAT_PROFILE });
+      fixture.runtimeStages.forEach(definition =>
+        validatePlannedStage(contentPlan, definition, catalog, continuous));
+      return contentPlan;
+    }
+    const { plan } = runDefinitions.preflightAttempt(preflightOptions);
     fixture.runtimeStages.forEach(definition =>
       validatePlannedStage(plan, definition, catalog, continuous));
     return plan;
+  }
+
+  // The capacity fixture is planner-only beyond Stage 1. This opt-in route
+  // evaluates its existing 4/4/5 roster policy against the authored Stage 1 runtime.
+  function createCapacityStageOnePlan({ stageDefinition, catalog, battlefields, bosses,
+      continuous, planner, runDefinitions, seed } = {}) {
+    if (!stageDefinition || !runDefinitions?.createRegistry || !runDefinitions?.preflightAttempt ||
+        planner?.CAPACITY_ROSTER_POLICY !== "capacity-roster-v1") {
+      fail("MISSING_CAPACITY_FIXTURE", "capacity Stage 1 Playtest dependencies are unavailable");
+    }
+    const allIds = Object.keys(catalog || {});
+    const waveEligibleCounts = [[2, 2, 3, 4, 4], [2, 2, 3, 4, 4], [3, 3, 4, 5, 5]];
+    const stages = [4, 4, 5].map((size, index) => ({
+      id: index === 0 ? stageDefinition.id : `capacity-fixture-stage-${index + 1}`,
+      battlefieldId: stageDefinition.battlefieldId, bossId: stageDefinition.boss,
+      waveCount: 5,
+      eligibleEnemyIds: index === 0
+        ? ["normal", "fast", "tank", "interceptor", "gunner", "denier"] : allIds,
+      minRosterSize: size, maxRosterSize: size, progressiveWaves: true,
+      minimumWaveRosterSize: 2, waveEligibleCounts: waveEligibleCounts[index],
+      mechanics: stageDefinition.mechanics, enemyScaling: stageDefinition.enemyScaling
+    }));
+    const run = { id: "capacity-fixture-run", version: "technical-1",
+      stageIds: stages.map(stage => stage.id), eligibleEnemyIds: allIds, rosterSize: 7,
+      strictGlobalSubset: true, requireCoverage: true,
+      rosterPolicy: { id: planner.CAPACITY_ROSTER_POLICY, minimumWaveCapacityFill: 0.20 } };
+    const registry = runDefinitions.createRegistry({ runs: [run], stages });
+    const { plan } = runDefinitions.preflightAttempt({ registry, runId: run.id, catalog,
+      battlefields, bosses, continuous, planner, seed });
+    validatePlannedStage(plan, stageDefinition, catalog, continuous);
+    return freeze({ ...plan, experimentId: "capacity-roster-stage-1-playtest" });
   }
 
   function validateDefinition(type, definition, continuous) {
@@ -245,8 +352,10 @@
 
   const api = Object.freeze({ EXPERIMENT, MULTI_STAGE_EXPERIMENT, RosterIntegrationError,
     isEnabled, isMultiStageEnabled, isStageRewardEnabled, isThreeStageEnabled,
+    isStageTwoCombatEnabled, isStageTwoBossEnabled,
     isSurvivabilityEnabled, deriveStageSeed, createTechnicalStages,
     createThreeStageTechnicalFixture, createThreeStageTechnicalPlan,
+    createCapacityStageOnePlan,
     createAttemptPlan, stagePlan, waveEligibility });
   global.RosterIntegration = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -51,9 +51,11 @@ test("prototype selection is explicit and playtest telemetry alone is gameplay-n
   assert.deepEqual(E.STAGES[0].maxActiveThreatCurve, E.PROTOTYPE_STAGES[0].maxActiveThreatCurve);
 });
 
-test("all ten production Enemy introductions are centralized and teach counterplay", () => {
+test("all ten base and eight campaign Enemy introductions are centralized and teach counterplay", () => {
   const introductions = copy(E.COMBAT_VARIETY_V1.introductions);
-  assert.deepEqual(Object.keys(introductions), E.STAGES[0].continuousEnemyTypes);
+  const campaignIds = ["lancer", "helix", "bomber", "sentry", "prowler", "mortar", "warden", "reaper"];
+  assert.deepEqual(Object.keys(introductions), [...E.STAGES[0].continuousEnemyTypes, ...campaignIds]);
+  assert.deepEqual(Object.keys(introductions).sort(), Object.keys(E.ENEMIES).sort());
   for (const introduction of Object.values(introductions)) {
     assert.ok(introduction.name && introduction.role && introduction.description && introduction.counterplay);
     assert.ok(introduction.preview?.color && introduction.preview?.shape);

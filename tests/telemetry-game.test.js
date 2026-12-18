@@ -19,7 +19,7 @@ function loadGame(search = "", options = {}) {
       id, hidden: id !== "hubView", style: {}, className: "", dataset: {},
       attributes: {}, children: [], eventListeners: {},
       clientWidth: 0, clientHeight: 0,
-      classList: { add() {}, remove() {}, contains() { return false; } },
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
       get textContent() { return textContent; },
       set textContent(value) {
         textContent = String(value ?? "");
@@ -90,7 +90,7 @@ function loadGame(search = "", options = {}) {
   context.globalThis = context;
   context.window = context;
   vm.createContext(context);
-  for (const file of ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js", "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js"]) {
+  for (const file of ["settlement.js", "battlefields.js", "encounters.js", "continuous-encounter.js", "behaviors.js", "weapons.js", "build.js", "equipment.js", "layout.js", "audio.js", "enemy-discovery.js", "telemetry.js", "playtest-bridge.js", "pilot.js", "arena-art.js", "touch-controls.js", "campaign-roster.js", "campaign-boss.js", "campaign.js", "campaign-ui.js", "campaign-projectiles.js", "sector-layout.js", "field-kit.js", "field-art.js", "field-kit-art.js"]) {
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
   }
   options.beforeGame?.(context);
@@ -105,6 +105,7 @@ function loadGame(search = "", options = {}) {
       handleBulletEnemyCollisions, handlePlayerEnemyCollisions,
       handleBulletBossCollisions, handleBossPlayerCollision,
       chooseUpgrade, updateLevel, takeDamage, settleRun, observeTelemetry,
+      advancePilot(seconds) { Pilot.tick(pilot, seconds); },
       fireWeaponAttack, beginAttack, endAttack, updateWeaponRuntime, configureWeaponLoadout, activateWeaponSlot,
       get weaponEffects() { return weaponEffects; },
       get equipmentRuntime() { return equipmentRuntime; },
@@ -552,8 +553,10 @@ test("Denier hazard damage repeats periodically, never bursts on overlap, and cl
   );
   game.handleDenierHazardDamage(0);
   assert.equal(game.player.hp, 4);
+  game.advancePilot(0.25);
   game.handleDenierHazardDamage(0.25);
   assert.equal(game.player.hp, 4);
+  game.advancePilot(0.75);
   game.handleDenierHazardDamage(0.75);
   assert.equal(game.player.hp, 3);
   const metrics = currentEncounter(game).denier;
@@ -688,9 +691,11 @@ test("telemetry configuration snapshots immutable Weapon, Upgrade and Player bal
   assert.deepEqual(plain(configuration.playerBaseStats), { maxHp: 5, speed: 240, damage: 2 });
   assert.equal(configuration.technicalFireRateCap, 12);
   assert.deepEqual(Object.keys(configuration.buildContent.rewards).sort(),
-    ["cluster-shell", "cyclone-blade", "deep-bore", "execution-protocol", "heavy-shot", "rail-array",
-      "rapid-fire", "saturation-volley", "siege-bloom", "split-shot", "swift-feet", "tight-cadence",
-      "vitality", "wide-arc", "wide-pattern"]);
+    ["accelerator", "afterburst", "bench-rest", "cluster-shell", "cyclone-blade", "deep-bore",
+      "dense-trail", "duplex", "execution-protocol", "heavy-shot", "overlapping-wake", "packed-canister",
+      "polished-faces", "rail-array", "rapid-fire", "resonant-crests", "saturation-volley", "siege-bloom",
+      "spectrum-fork", "split-shot", "swift-feet", "throughline", "tight-cadence", "vitality", "wide-arc",
+      "wide-pattern", "wide-winding"]);
   assert.equal(configuration.buildContent.rewards["cyclone-blade"].category, "weapon-evolution");
   assert.equal(configuration.buildContent.rewards["wide-arc"].weaponId, "arc-blade");
   assert.equal(configuration.buildContent.rewards["cluster-shell"].weaponId, "launcher");

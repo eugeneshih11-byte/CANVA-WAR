@@ -1,0 +1,200 @@
+/* Campaign intermission and debrief. Keep the playtest preview untouched. */
+:is(#stageRewardView, #resultsView)[data-campaign] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(12px, 2.8vh, 32px) clamp(12px, 4vw, 52px);
+  background: radial-gradient(ellipse at 50% 28%, #1d447c88, #080d26cc 60%, #04071bf5),
+    url("starflight.png") center / cover;
+}
+#stageRewardView[data-campaign] .stage-reward-preview-panel,
+#resultsView[data-campaign] .results-panel {
+  flex: none;
+  margin-block: auto;
+  width: min(100%, 980px);
+  gap: clamp(12px, 3vh, 30px);
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--paper);
+  text-shadow: 0 2px 4px #030626;
+}
+:is(#stageRewardView, #resultsView)[data-campaign] .menu-kicker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+  margin: 0 0 .68em;
+  color: var(--aqua);
+  font-size: clamp(11px, 1.8vh, 16px);
+  letter-spacing: .12em;
+}
+:is(#stageRewardView, #resultsView)[data-campaign] .menu-kicker::before,
+:is(#stageRewardView, #resultsView)[data-campaign] .menu-kicker::after {
+  content: "";
+  width: min(9vw, 100px);
+  height: 2px;
+  background: linear-gradient(to right, transparent, currentColor);
+}
+:is(#stageRewardView, #resultsView)[data-campaign] .menu-kicker::after { transform: scaleX(-1); }
+:is(#stageRewardView, #resultsView)[data-campaign] h1 {
+  font: 400 clamp(26px, min(6vw, 7.4vh), 64px)/1.08 var(--title);
+  letter-spacing: -.018em;
+  text-shadow: 0 .045em #a1d3f3, -.038em .103em #223e85, -.06em .145em #030622;
+  transform: skew(-6deg);
+  margin-bottom: .3em;
+  text-wrap: balance;
+}
+#stageRewardView[data-campaign] .stage-reward-preview-context,
+#resultsView[data-campaign] #resultsProgress {
+  color: var(--paper);
+  margin: 0 0 4px;
+  font: 700 clamp(14px, 2vh, 20px)/1.3 var(--ui);
+  letter-spacing: .03em;
+}
+#stageRewardView[data-campaign] .stage-reward-preview-description {
+  margin: 0;
+  font-size: clamp(13px, 1.8vh, 16px);
+  text-wrap: balance;
+}
+#stageRewardView[data-campaign] .stage-reward-preview-cards {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.6vw, 22px);
+}
+/* Three distinct silhouettes keep the repair, salvo and capacitor legible without color. */
+#stageRewardView[data-campaign] .stage-reward-choice-card {
+  --accent: #65ffce;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cpath d='M40 4 69 15V36Q69 57 40 76 11 57 11 36V15Z' fill='%23124255' stroke='%2365ffce' stroke-width='4'/%3E%3Cpath d='M40 7V72Q13 54 13 36V17Z' fill='%2319827b'/%3E%3Cpath d='M34 20H46V32H58V44H46V56H34V44H22V32H34Z' fill='%23edfff9'/%3E%3C/svg%3E");
+  position: relative;
+  justify-items: center;
+  gap: clamp(5px, 1vh, 10px);
+  min-width: 0;
+  padding: clamp(13px, 3vh, 32px) clamp(12px, 1.8vw, 24px);
+  border: 1px solid #466996;
+  border-top: 4px solid var(--accent);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 4%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 64%),
+    linear-gradient(145deg, #152b50fa, #080f29fa);
+  box-shadow: inset 0 0 0 4px #e0f9ff07, 0 5px #040822, 0 15px 30px #00051f66;
+  text-align: center;
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card:nth-child(2) {
+  --accent: #ff967a;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cg fill='%23ff714c' stroke='%23ffb080' stroke-width='2'%3E%3Cpath d='M13 56 3 28 7 12 20 24 28 50Z M52 50 60 24 73 12 77 28 67 56Z'/%3E%3Cpath d='M30 48V20L40 3 50 20V48Z' fill='%23fff6d3'/%3E%3C/g%3E%3Cpath d='M14 61 30 56 28 73Z M50 56 66 61 52 73Z M31 54H49L40 78Z' fill='%23ffe76f'/%3E%3C/svg%3E");
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card:nth-child(3) {
+  --accent: #71e5ff;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 80'%3E%3Cpath d='M40 5 70 22V58L40 75 10 58V22Z' fill='%231c5197' stroke='%2371e5ff' stroke-width='4'/%3E%3Cpath d='M14 25 40 40 66 25V55L40 70 14 55Z' fill='%2313326f'/%3E%3Cpath d='M49 10 20 45H37L31 70 61 34H43Z' fill='%23f5ffff'/%3E%3C/svg%3E");
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card::before {
+  content: "";
+  width: clamp(52px, 10vh, 104px);
+  aspect-ratio: 1;
+  margin-bottom: .45em;
+  background: var(--icon) center / contain no-repeat;
+  filter: drop-shadow(0 4px 0 #040a28) drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 24%, transparent));
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card:is(:hover, :focus-visible):enabled {
+  border-color: var(--accent);
+  translate: 0 -4px;
+  filter: brightness(1.18);
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card:enabled:active { translate: 0 2px; }
+#stageRewardView[data-campaign] .stage-reward-choice-card span {
+  color: var(--accent);
+  text-transform: uppercase;
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card h2 {
+  font: 400 clamp(17px, 2.2vw, 26px)/1.15 var(--title);
+}
+#stageRewardView[data-campaign] .stage-reward-choice-card p {
+  color: #d7e6fc;
+  font: 500 clamp(13px, 1.8vh, 16px)/1.4 system-ui, sans-serif;
+  text-wrap: pretty;
+}
+#stageRewardView[data-campaign] .stage-reward-error:empty,
+#resultsView[data-campaign] .results-heading :empty { display: none; }
+#stageRewardView[data-campaign] #stageRewardContinueHint {
+  margin: 0 auto;
+  color: var(--gold);
+  text-align: center;
+  font: 700 clamp(13px, 2vh, 17px)/1.3 var(--ui);
+}
+
+#resultsView[data-campaign] .results-panel { width: min(100%, 860px); gap: clamp(9px, 1.9vh, 18px); }
+#resultsView[data-campaign] #sortieStats { margin: 3px 0 0; }
+#resultsView[data-campaign] .results-totals > div,
+#resultsView[data-campaign] .results-recap > section {
+  padding: clamp(10px, 2vh, 21px);
+  background: linear-gradient(155deg, #14294df7, #090e26f7);
+  border: 1px solid #355783;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+#resultsView[data-campaign] .results-totals > div { text-align: center; border-top: 3px solid var(--aqua); }
+#resultsView[data-campaign] .results-totals > div:nth-child(2) { border-top-color: var(--gold); }
+#resultsView[data-campaign] .results-totals strong {
+  font: 400 clamp(18px, min(4.6vw, 4.6vh), 42px)/1.2 var(--title);
+  color: var(--paper);
+}
+#resultsView[data-campaign] #resultsPoints { color: var(--gold); }
+#resultsView[data-campaign] .results-recap { font-size: clamp(13px, 1.7vh, 16px); }
+#resultsView[data-campaign] .results-recap h2 { color: var(--aqua); font-family: var(--ui); }
+#resultsView[data-campaign] .results-actions { padding-block: 4px 10px; }
+#resultsView[data-campaign] #resultsCountdown { color: #d4ecff; margin-right: auto; }
+
+/* A winged crown is reserved for the last clear. */
+#resultsView[data-campaign][data-finale] .results-heading {
+  position: relative;
+  isolation: isolate;
+}
+#resultsView[data-campaign][data-finale] .results-heading::before {
+  content: "";
+  display: block;
+  height: clamp(46px, 12vh, 128px);
+  margin-bottom: 8px;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 250 100'%3E%3Cg fill='%23ffd446'%3E%3Cpath id='w' d='M0 31H72L77 46H18Z M22 52H78L81 63H39Z M46 69H82L85 77H63Z'/%3E%3Cuse href='%23w' transform='translate(250) scale(-1 1)'/%3E%3Cpath d='M78 21 109 45 125 9 141 45 172 21 158 76H92Z M94 82H156L153 91H97Z' stroke='%23fff5b0' stroke-width='3'/%3E%3C/g%3E%3Cpath d='M84 32 109 49 125 72H95Z M166 32 141 49 125 72H155Z' fill='%23ff8b23'/%3E%3Cpath d='M125 39 136 54 125 67 114 54Z' fill='%23ff476d' stroke='white' stroke-width='3'/%3E%3Cpath d='M188 1 191 11 201 14 191 17 188 27 185 17 175 14 185 11Z M57 7 59 14 66 16 59 18 57 25 55 18 48 16 55 14Z' fill='white'/%3E%3C/svg%3E");
+  filter: drop-shadow(0 4px #982c49) drop-shadow(0 0 14px #ffbf2466);
+}
+#resultsView[data-campaign][data-finale] .results-heading::after {
+  content: "";
+  position: absolute;
+  inset: -6vh 0 0;
+  z-index: -1;
+  background: repeating-conic-gradient(from 4deg at 50% 40%, #ffcc5736 0 5deg, transparent 5deg 14deg);
+  mask-image: radial-gradient(ellipse at 50% 40%, black, transparent 64%);
+}
+#resultsView[data-campaign][data-finale] h1 {
+  color: var(--gold);
+  text-shadow: 0 .045em #ff8631, -.033em .094em #ee384b, -.055em .13em #831550, -.082em .16em #020526;
+}
+@media (max-height: 600px) {
+  #resultsView[data-campaign] .results-recap > section { padding-block: 8px; }
+  #resultsView[data-campaign] .results-recap h2 { margin-bottom: 4px; }
+  #resultsView[data-campaign] .results-recap dl { row-gap: 2px; }
+  #resultsView[data-campaign][data-finale] .results-heading::before { height: 44px; }
+}
+@media (max-width: 680px) {
+  #stageRewardView[data-campaign] .stage-reward-preview-cards { grid-template-columns: minmax(0, 1fr); }
+  #stageRewardView[data-campaign] .stage-reward-choice-card {
+    grid-template-columns: auto 1fr;
+    justify-items: start;
+    gap: 3px 12px;
+    padding: 12px;
+    text-align: left;
+    border-width: 1px 1px 1px 4px;
+    border-color: #466996 #466996 #466996 var(--accent);
+  }
+  #stageRewardView[data-campaign] .stage-reward-choice-card::before {
+    grid-row: 1 / span 3;
+    align-self: center;
+    width: clamp(38px, 12vw, 62px);
+    margin: 0;
+  }
+  #stageRewardView[data-campaign] .stage-reward-choice-card p { font-size: 13px; }
+  #resultsView[data-campaign] .results-totals > div { padding: 10px 3px; align-content: space-between; }
+  #resultsView[data-campaign] .results-recap { grid-template-columns: 1fr; }
+  #resultsView[data-campaign] .results-recap dl { grid-template-columns: 84px 1fr; }
+  #resultsView[data-campaign] #resultsCountdown { margin-inline: auto; }
+}

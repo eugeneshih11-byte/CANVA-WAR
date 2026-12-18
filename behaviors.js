@@ -277,11 +277,16 @@
     }
   }
 
-  function spawnEnemyProjectile(enemy, config, context) {
-    const direction = directionToPlayer(enemy, context.player), origin = center(enemy);
+  function addEnemyProjectile(enemy, config, context, direction, damage, lifetime, sourceEnemyType) {
+    const origin = center(enemy);
     context.hazards.push({ id: nextHazardId++, kind: "enemy-projectile", sourceEnemyId: enemy.runtimeId,
-      x: origin.x - 5, y: origin.y - 5, width: 10, height: 10,
-      directionX: direction.x, directionY: direction.y, speed: config.projectileSpeed, damage: 1, remaining: 4, phase: "ACTIVE" });
+      sourceEnemyType, x: origin.x - 5, y: origin.y - 5, width: 10, height: 10,
+      directionX: direction.x, directionY: direction.y, speed: config.projectileSpeed,
+      damage, remaining: lifetime, phase: "ACTIVE" });
+  }
+
+  function spawnEnemyProjectile(enemy, config, context) {
+    addEnemyProjectile(enemy, config, context, directionToPlayer(enemy, context.player), 1, 4, "gunner");
     emit(context, "recordGunnerBurst", { enemyId: enemy.runtimeId });
   }
 
@@ -390,6 +395,142 @@
     if (runtime.attackCooldown <= EPSILON && hasLos && range <= config.preferredRange[1]) setState(runtime, STATES.TELEGRAPH);
   }
 
+  function moveToCampaignRange(enemy, config, context, deltaTime, range, hasLos) {
+    if (context.moveToRange) context.moveToRange(enemy, config.preferredRange, deltaTime, { range, hasLos });
+    else context.moveChase(enemy, deltaTime);
+  }
+
+  function campaignShotDirections(runtime, config) {
+    return config.shotOffsets.map(offset => ({
+      x: Math.cos(runtime.aimAngle + offset),
+      y: Math.sin(runtime.aimAngle + offset)
+    }));
+  }
+
+  function updateCampaignShooter(enemy, definition, context, deltaTime) {
+    const runtime = enemy.behaviorRuntime, config = definition.behavior;
+    if (runtime.behaviorState === STATES.CHASE) {
+      runtime.attackCooldown = Math.max(0, runtime.attackCooldown - deltaTime);
+      const range = distance(enemy, context.player);
+      const hasLos = context.hasLineOfSight?.(enemy, context.player) !== false;
+      const [minimum, maximum] = config.preferredRange;
+      if (!hasLos || range < minimum || range > maximum) {
+        moveToCampaignRange(enemy, config, context, deltaTime, range, hasLos);
+      } else if (runtime.attackCooldown <= EPSILON) {
+        const aim = directionToPlayer(enemy, context.player);
+        runtime.aimAngle = Math.atan2(aim.y, aim.x);
+        setState(runtime, STATES.TELEGRAPH);
+      }
+      return;
+    }
+
+    if (runtime.behaviorState === STATES.TELEGRAPH) {
+      runtime.stateElapsed += deltaTime;
+      if (runtime.stateElapsed < config.telegraphDuration - EPSILON) return;
+      if (context.hasLineOfSight?.(enemy, context.player) === false) {
+        runtime.attackCooldown = config.cooldown;
+        setState(runtime, STATES.CHASE);
+        return;
+      }
+      runtime.shotsRemaining = config.burstCount;
+      runtime.shotTimer = 0;
+      setState(runtime, STATES.STRIKE);
+    } else {
+      runtime.shotTimer -= deltaTime;
+    }
+
+    while (runtime.shotsRemaining > 0 && runtime.shotTimer <= EPSILON) {
+      for (const direction of campaignShotDirections(runtime, config)) {
+        addEnemyProjectile(enemy, config, context, direction,
+          enemy.damage ?? definition.stats.damage, config.projectileLifetime, enemy.type);
+      }
+      runtime.shotsRemaining--;
+      runtime.shotTimer += config.shotSpacing ?? 0;
+    }
+    if (runtime.shotsRemaining === 0) {
+      runtime.attackCooldown = config.cooldown;
+      setState(runtime, STATES.CHASE);
+    }
+  }
+
+  function queueCampaignImpact(enemy, definition, context, point, delay = 0) {
+    const config = definition.behavior;
+    context.hazards.push({ id: nextHazardId++, kind: "artillery", sourceEnemyId: enemy.runtimeId,
+      sourceEnemyType: enemy.type, waveId: enemy.waveId, x: point.x, y: point.y,
+      radius: config.impactRadius, innerRadius: config.innerRadius,
+      damage: enemy.damage ?? definition.stats.damage, remaining: config.telegraphDuration + delay,
+      activeDuration: 0.12, phase: STATES.TELEGRAPH, countsTowardEncounterProgress: false });
+  }
+
+  function queueMortarBarrage(enemy, definition, context) {
+    const config = definition.behavior;
+    const target = center(context.player), aim = directionToPlayer(enemy, context.player);
+    const markers = [];
+    for (let index = 0; index < config.impactCount; index++) {
+      const offset = index * config.impactSpacing;
+      const point = { x: target.x - aim.x * offset, y: target.y - aim.y * offset };
+      const resolved = context.resolvePlayablePoint?.(point) || point;
+      // Resolving around an obstacle can collapse adjacent strikes onto the same space.
+      if (markers.some(marker => Math.hypot(marker.x - resolved.x, marker.y - resolved.y) < config.impactRadius * 1.5)) continue;
+      queueCampaignImpact(enemy, definition, context, resolved, markers.length * config.impactDelay);
+      markers.push(resolved);
+    }
+  }
+
+  function updateCampaignGroundAttack(enemy, definition, context, deltaTime) {
+    const runtime = enemy.behaviorRuntime, config = definition.behavior;
+    if (runtime.behaviorState === STATES.TELEGRAPH) {
+      if (config.retreatSpeed) {
+        const step = Math.min(deltaTime, Math.max(0, config.retreatDuration - runtime.stateElapsed));
+        if (step > 0) context.moveCharge(enemy, runtime.chargeDirectionX, runtime.chargeDirectionY, config.retreatSpeed, step);
+      }
+      runtime.stateElapsed += deltaTime;
+      const warningDuration = config.telegraphDuration + ((config.impactCount ?? 1) - 1) * (config.impactDelay ?? 0);
+      if (runtime.stateElapsed >= warningDuration - EPSILON) {
+        runtime.attackCooldown = config.cooldown;
+        setState(runtime, STATES.CHASE);
+      }
+      return;
+    }
+
+    runtime.attackCooldown = Math.max(0, runtime.attackCooldown - deltaTime);
+    const aim = directionToPlayer(enemy, context.player);
+    const [minimum, maximum] = config.preferredRange;
+    const hasLos = !config.requiresLineOfSight || context.hasLineOfSight?.(enemy, context.player) !== false;
+    if (!hasLos || aim.distance < minimum || aim.distance > maximum) {
+      moveToCampaignRange(enemy, config, context, deltaTime, aim.distance, hasLos);
+      return;
+    }
+    if (runtime.attackCooldown > EPSILON) {
+      if (config.profile === "prowler") {
+        const side = runtime.actionSequence % 2 === 0 ? 1 : -1;
+        context.moveCharge(enemy, -aim.y * side, aim.x * side, (enemy.speed ?? definition.stats.speed) * 0.65, deltaTime);
+      }
+      return;
+    }
+
+    if (config.profile === "mortar") {
+      queueMortarBarrage(enemy, definition, context);
+    } else {
+      let point = center(context.player);
+      if (config.profile === "bomber" || config.profile === "warden") {
+        point = center(enemy);
+      } else if (config.profile === "prowler") {
+        const velocity = context.playerVelocity;
+        const speed = Math.hypot(velocity?.x || 0, velocity?.y || 0);
+        const leadTime = Math.min(config.predictionLeadTime, config.maxTargetLead / Math.max(speed, 1));
+        point = predictedTarget(enemy, context.player, velocity, leadTime, context.arena);
+        point = context.resolvePlayablePoint?.(point) || point;
+      } else if (config.retreatSpeed) {
+        runtime.chargeDirectionX = -aim.x;
+        runtime.chargeDirectionY = -aim.y;
+      }
+      queueCampaignImpact(enemy, definition, context, point);
+    }
+    runtime.actionSequence++;
+    setState(runtime, STATES.TELEGRAPH);
+  }
+
   const PROFILE_HANDLERS = Object.freeze({
     chase(enemy, definition, context, deltaTime) { context.moveChase(enemy, deltaTime); },
     fast: updateFast,
@@ -403,7 +544,15 @@
     gunner: updateGunner,
     artillery: updateArtillery,
     trapper: updateTrapper,
-    tether: updateTether
+    tether: updateTether,
+    lancer: updateCampaignShooter,
+    helix: updateCampaignShooter,
+    sentry: updateCampaignShooter,
+    bomber: updateCampaignGroundAttack,
+    prowler: updateCampaignGroundAttack,
+    mortar: updateCampaignGroundAttack,
+    warden: updateCampaignGroundAttack,
+    reaper: updateCampaignGroundAttack
   });
 
   function isEligibleSupportTarget(support, target, definitions) {
@@ -451,8 +600,10 @@
       const hazard = hazards[index];
       if (!hazard) continue;
       if (hazard.kind === "enemy-projectile") {
-        const movementX = hazard.directionX * hazard.speed * deltaTime;
-        const movementY = hazard.directionY * hazard.speed * deltaTime;
+        const step = hazard.sourceEnemyType && hazard.sourceEnemyType !== "gunner"
+          ? Math.min(deltaTime, Math.max(0, hazard.remaining)) : deltaTime;
+        const movementX = hazard.directionX * hazard.speed * step;
+        const movementY = hazard.directionY * hazard.speed * step;
         if (context.moveEnemyProjectile) {
           const movement = context.moveEnemyProjectile(hazard, movementX, movementY) || {};
           if (movement.blocked) { hazards.splice(index, 1); continue; }
@@ -462,7 +613,7 @@
         }
         hazard.remaining -= deltaTime;
         if (context.overlaps?.(hazard, context.player)) {
-          context.damagePlayer?.(hazard.damage, "gunner"); hazards.splice(index, 1); continue;
+          context.damagePlayer?.(hazard.damage, hazard.sourceEnemyType ?? "gunner"); hazards.splice(index, 1); continue;
         }
         if (hazard.remaining <= EPSILON || hazard.x < 0 || hazard.y < 0 ||
             hazard.x > context.arena.width || hazard.y > context.arena.height) hazards.splice(index, 1);
@@ -474,8 +625,13 @@
           hazard.phase = "ACTIVE"; hazard.remaining = hazard.activeDuration;
           const closestX = clamp(hazard.x, context.player.x, context.player.x + context.player.width);
           const closestY = clamp(hazard.y, context.player.y, context.player.y + context.player.height);
-          if (Math.hypot(hazard.x - closestX, hazard.y - closestY) <= hazard.radius) context.damagePlayer?.(hazard.damage, "artillery");
-          emit(context, "recordArtilleryImpact", { hazardId: hazard.id });
+          const insideOuter = Math.hypot(hazard.x - closestX, hazard.y - closestY) <= hazard.radius;
+          const touchesBand = !hazard.innerRadius || Math.hypot(
+            Math.max(Math.abs(hazard.x - context.player.x), Math.abs(hazard.x - context.player.x - context.player.width)),
+            Math.max(Math.abs(hazard.y - context.player.y), Math.abs(hazard.y - context.player.y - context.player.height))
+          ) >= hazard.innerRadius;
+          if (insideOuter && touchesBand) context.damagePlayer?.(hazard.damage, hazard.sourceEnemyType ?? "artillery");
+          if (!hazard.sourceEnemyType) emit(context, "recordArtilleryImpact", { hazardId: hazard.id });
         }
         continue;
       }
@@ -581,6 +737,15 @@
     cancelPendingDenierHazard(enemy, hazards);
     const runtime = enemy?.behaviorRuntime;
     if (!runtime) return;
+    if (runtime.behaviorState === STATES.TELEGRAPH && enemy.runtimeId != null) {
+      for (let index = hazards.length - 1; index >= 0; index--) {
+        const hazard = hazards[index];
+        if (hazard.kind === "artillery" && hazard.phase === STATES.TELEGRAPH &&
+            hazard.sourceEnemyType === enemy.type && hazard.sourceEnemyId === enemy.runtimeId) {
+          hazards.splice(index, 1);
+        }
+      }
+    }
     if (runtime.profile === "support" && runtime.linkedTargetId != null) {
       const target = enemies.find(candidate => candidate.runtimeId === runtime.linkedTargetId);
       if (target?.behaviorRuntime) {
@@ -647,6 +812,10 @@
         width: hazard.radius * 2, height: hazard.radius * 2 }, 8)) continue;
       ctx.beginPath();
       ctx.arc(hazard.x, hazard.y, hazard.radius, 0, Math.PI * 2);
+      if (hazard.innerRadius) {
+        ctx.moveTo(hazard.x + hazard.innerRadius, hazard.y);
+        ctx.arc(hazard.x, hazard.y, hazard.innerRadius, 0, Math.PI * 2);
+      }
       if (hazard.phase === STATES.TELEGRAPH || hazard.phase === "ARMING") {
         ctx.fillStyle = "rgba(250, 204, 21, 0.12)";
         ctx.strokeStyle = "rgba(250, 204, 21, 0.95)";
@@ -657,12 +826,32 @@
         ctx.setLineDash([]);
       }
       ctx.lineWidth = 4;
-      ctx.fill();
+      if (hazard.innerRadius) ctx.fill("evenodd");
+      else ctx.fill();
       ctx.stroke();
     }
     for (const enemy of enemies) {
       const runtime = enemy.behaviorRuntime;
-      const profile = definitions[enemy.type]?.behavior.profile;
+      const config = definitions[enemy.type]?.behavior;
+      const profile = config?.profile;
+      if (config?.shotOffsets && (runtime?.behaviorState === STATES.TELEGRAPH ||
+          runtime?.behaviorState === STATES.STRIKE)) {
+        const reach = config.projectileSpeed * config.projectileLifetime;
+        if (isVisible(enemy, reach)) {
+          const origin = center(enemy);
+          ctx.strokeStyle = runtime.behaviorState === STATES.TELEGRAPH ? "#fde047" : "#fb7185";
+          ctx.lineWidth = 3;
+          ctx.setLineDash([10, 7]);
+          ctx.beginPath();
+          for (const direction of campaignShotDirections(runtime, config)) {
+            ctx.moveTo(origin.x, origin.y);
+            const end = world.shotEndpoint?.(origin, direction, reach);
+            ctx.lineTo(end?.x ?? origin.x + direction.x * reach, end?.y ?? origin.y + direction.y * reach);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
       if (profile === "tank" && runtime?.behaviorState === STATES.TELEGRAPH) {
         const point = center(enemy), radius = definitions[enemy.type].behavior.slamRadius;
         ctx.beginPath(); ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);

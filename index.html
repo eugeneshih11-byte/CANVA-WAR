@@ -4,22 +4,32 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CANVA WAR</title>
-  <link rel="stylesheet" href="style.css?v=20260926-c11-stage-reward">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23080d24'/%3E%3Cpath fill='%23ffda42' d='M3 21 28 4 18 29 14 19Z'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#080d24">
+  <link rel="stylesheet" href="style.css?v=20261218-zenith3">
+  <link rel="stylesheet" href="arcade.css?v=20261218-zenith3">
+  <link rel="stylesheet" href="campaign.css?v=20261218-zenith3">
+  <link rel="stylesheet" href="campaign-rewards.css?v=20261218-zenith3">
 </head>
 <body>
   <main class="app">
     <section id="hubView" class="app-view hub-view" aria-labelledby="hubTitle">
       <div class="hub-panel">
-        <h1 id="hubTitle">CANVA WAR</h1>
-        <p class="hub-points">POINTS <strong id="hubPoints">0</strong></p>
+        <h1 id="hubTitle"><span>CANVA</span> <span>WAR<i aria-hidden="true"></i></span></h1>
+        <p class="hub-points"><span id="arcadeRecord"></span><i aria-hidden="true">★</i><strong id="hubPoints">0</strong> POINTS</p>
+        <button id="hubAudio" type="button" aria-label="Mute all audio" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2Z"/><path class="soundOn" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path class="soundOff" d="m16 9 6 6m0-6-6 6"/></svg></button>
         <nav class="hub-menu" aria-label="Main menu">
-          <button id="playButton" class="play-button" type="button">PLAY</button>
+          <button id="campaignButton" class="play-button" type="button">CAMPAIGN <span id="campaignProgress"></span></button>
+          <button id="playButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2 22 12 5 22Z"/></svg>ARCADE</button>
+          <button id="dailyButton" type="button" aria-label="Daily Flight">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v16H3zM7 2v6m10-6v6M3 10h18m-12 5 2 2 4-4"/></svg>
+            DAILY FLIGHT <span id="dailyRecord"></span>
+          </button>
           <div class="meta-menu">
-            <button id="shopButton" type="button">SHOP</button>
-            <button id="armoryButton" type="button">ARMORY</button>
-            <button id="equipmentButton" type="button">EQUIPMENT</button>
-            <button id="archiveButton" type="button">ARCHIVE</button>
-            <button id="deployablesButton" type="button">???</button>
+            <button id="shopButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v11h18V10M2 9l2-6h16l2 6a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0Zm7 12v-6h6v6"/></svg>SHOP<span id="shopBadge" hidden>FREE</span></button>
+            <button id="armoryButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1"/></svg>ARMORY</button>
+            <button id="equipmentButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 11l4 4 4-4"/></svg>EQUIPMENT</button>
+            <button id="archiveButton" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4q6-2 10 2 4-4 10-2v15q-6-2-10 2-4-4-10-2Zm10 2v15"/></svg>ARCHIVE</button>
           </div>
           <div id="playtestMetaTools" class="playtest-meta-tools" hidden>
             <button id="testPointsButton" type="button">+500 TEST POINTS</button>
@@ -37,6 +47,7 @@
       </div>
     </section>
 
+    <section id="campaignView" class="app-view campaign-view" hidden></section>
     <section id="stageRewardPreviewView" class="app-view stage-reward-preview-view" aria-labelledby="stageRewardPreviewTitle" hidden>
       <div class="stage-reward-preview-panel">
         <header class="stage-reward-preview-heading">
@@ -57,7 +68,7 @@
     <section id="stageRewardView" class="app-view stage-reward-preview-view" aria-labelledby="stageRewardTitle" hidden>
       <div class="stage-reward-preview-panel">
         <header class="stage-reward-preview-heading">
-          <p class="menu-kicker">PLAYTEST · TECHNICAL RUN</p>
+          <p class="menu-kicker" id="rewardKicker">PLAYTEST · TECHNICAL RUN</p>
           <h1 id="stageRewardTitle" tabindex="-1">STAGE REWARD</h1>
           <p id="stageRewardContext" class="stage-reward-preview-context"></p>
           <p id="stageRewardDescription" class="stage-reward-preview-description"></p>
@@ -73,9 +84,11 @@
     <section id="resultsView" class="app-view results-view" aria-labelledby="resultsOutcome" hidden>
       <div class="results-panel">
         <header class="results-heading">
-          <p class="menu-kicker">RUN RESULTS</p>
+          <p class="menu-kicker" id="resultsKicker">RUN RESULTS</p>
           <h1 id="resultsOutcome" tabindex="-1"></h1>
           <p id="resultsProgress"></p>
+          <strong id="resultsChain"></strong>
+          <p id="sortieStats"></p>
         </header>
         <div class="results-totals" aria-label="Settlement">
           <div><span>RUN SCORE</span><strong id="resultsScore"></strong></div>
@@ -95,6 +108,7 @@
         <footer class="results-actions">
           <span id="resultsCountdown" role="status"></span>
           <button id="resultsReturnButton" type="button"></button>
+          <button id="retryRun" class="play-button" type="button">PLAY AGAIN</button>
         </footer>
       </div>
     </section>
@@ -102,7 +116,8 @@
     <section id="shopView" class="app-view meta-view" aria-labelledby="shopTitle" hidden>
       <div class="meta-panel">
         <button id="shopBackButton" class="back-to-hub" type="button">← HUB</button>
-        <p class="menu-kicker">META PROGRESSION</p>
+        <button id="shopPrepare" type="button">LOADOUT →</button>
+        <p class="menu-kicker">PERMANENT UNLOCKS</p>
         <h1 id="shopTitle">SHOP</h1>
         <p class="meta-data">POINTS <strong id="shopPoints">0</strong></p>
         <p id="shopFeedback" class="meta-feedback" role="status"></p>
@@ -133,9 +148,33 @@
     <section id="preparationView" class="app-view meta-view" aria-labelledby="preparationTitle" hidden>
       <div class="meta-panel">
         <button id="preparationBackButton" class="back-to-hub" type="button">← HUB</button>
-        <p class="menu-kicker">PRE-RUN CONFIGURATION</p><h1 id="preparationTitle">PREPARATION</h1>
-        <p>Choose owned Weapons and Equipment for this Run. Slot A is required; Slot B is optional.</p>
+        <button id="preparationShop" type="button">SHOP →</button>
+        <p id="hangarMode" class="menu-kicker">CHOOSE YOUR SHIP</p><h1 id="preparationTitle">HANGAR</h1>
+        <div class="airframes" role="group" aria-label="Ship selection">
+          <button type="button" id="ship-comet" data-ship="comet" aria-pressed="true">
+            <canvas id="preview-comet" width="280" height="160" aria-hidden="true"></canvas>
+            <strong>COMET</strong><span>OVERDRIVE</span><small>Up to 2× fire rate for 4s. Refresh dash.</small>
+          </button>
+          <button type="button" id="ship-nova" data-ship="nova" aria-pressed="false">
+            <canvas id="preview-nova" width="280" height="160" aria-hidden="true"></canvas>
+            <strong>NOVA</strong><span>STARBURST</span><small>Fire two rings of piercing plasma.</small>
+          </button>
+          <button type="button" id="ship-aegis" data-ship="aegis" aria-pressed="false">
+            <canvas id="preview-aegis" width="280" height="160" aria-hidden="true"></canvas>
+            <strong>AEGIS</strong><span>SANCTUARY</span><small>Heal 1 HP. Block all damage for 2.4s.</small>
+          </button>
+        </div>
+        <p id="sectorBrief" hidden></p>
+        <p id="dailyRules" hidden>One ship. Starter only. No gear. Same seed all day. Beat your best before midnight UTC.</p>
+        <div id="loadoutDeck">
+        <p id="slotIntel"></p>
         <div class="loadout-selectors"><label>WEAPON SLOT A <select id="preparationSlotA"></select></label><label>WEAPON SLOT B <select id="preparationSlotB"></select></label><label>ARMOR <select id="preparationArmor"></select></label><label>BOOTS <select id="preparationBoots"></select></label><label>CORE <select id="preparationCore"></select></label></div>
+        </div>
+        <div class="briefing">
+          <div class="desktop-tips"><span><kbd>WASD</kbd> Move</span><span><kbd>HOLD CLICK</kbd> Fire</span><span><kbd>F</kbd> Auto fire</span><span><kbd>SPACE</kbd> Dash</span><span><kbd>E</kbd> Skill</span><span><kbd>Q</kbd> Swap</span><span><kbd>ESC</kbd> Pause</span></div>
+          <div class="touch-tips">Hold to auto-fire. Drag to steer. Tap DASH to evade or SKILL at 100%.</div>
+          <p><span id="flightGoal">Survive five waves and defeat the boss.</span> Chain 8 kills for a shield. Collect <b>ϟ energy</b> or <b>+ repairs</b>.</p>
+        </div>
         <p id="preparationFeedback" class="meta-feedback" role="status"></p>
         <button id="deployButton" class="play-button" type="button">DEPLOY</button>
       </div>
@@ -145,7 +184,7 @@
       <div class="meta-panel">
         <button id="archiveBackButton" class="back-to-hub" type="button">← HUB</button>
         <p class="menu-kicker">DISCOVERY ARCHIVE</p><h1 id="archiveTitle">ARCHIVE</h1>
-        <div class="archive-actions"><button id="enemyCodexButton" type="button">ENEMY CODEX</button><button id="combosButton" type="button">???</button></div>
+        <div class="archive-actions"><button id="enemyCodexButton" type="button">ENEMY CODEX</button><button id="deployablesButton" type="button">FIELD GUIDE</button><button id="combosButton" type="button">???</button></div>
       </div>
     </section>
 
@@ -154,7 +193,13 @@
     </section>
 
     <section id="deployablesView" class="app-view meta-view" aria-labelledby="deployablesTitle" hidden>
-      <div class="meta-panel"><button id="deployablesBackButton" class="back-to-hub" type="button">← HUB</button><p class="menu-kicker">FUTURE SYSTEM</p><h1 id="deployablesTitle">???</h1><div class="reference-detail"><strong>SYSTEM LOCKED</strong><p>This reference system is not yet available.</p></div></div>
+      <div class="meta-panel">
+        <button id="deployablesBackButton" class="back-to-hub" type="button">← HUB</button>
+        <p class="menu-kicker">CAMPAIGN</p><h1 id="deployablesTitle">FIELD GUIDE</h1>
+        <p>Every seventh weapon kill drops a field item. Fly close to pick it up.</p>
+        <div class="kit-guide" id="kitGuide"></div>
+        <p>Carry one device. Press R or tap its name to place it at your ship. You can save a device for the next stage. Placing a fourth replaces the oldest.</p>
+      </div>
     </section>
 
     <section id="codexView" class="app-view codex-view" aria-labelledby="codexTitle" hidden>
@@ -236,6 +281,7 @@
                 <h2 id="upgradeTitle">LEVEL UP</h2>
                 <p id="upgradeMessage">Choose one upgrade. Press 1, 2, or 3.</p>
                 <div id="upgradeChoices" class="upgrade-choices"></div>
+                <button id="rerollButton" type="button" hidden>R · REROLL  1 / 1</button>
               </div>
             </div>
             <div id="buildDetailOverlay" class="build-detail-overlay" role="dialog" aria-modal="true" aria-labelledby="buildDetailTitle" hidden>
@@ -260,6 +306,7 @@
                   <div class="pause-audio-heading"><span>AUDIO</span><button id="audioMuteButton" type="button" aria-pressed="false">SFX</button></div>
                   <label>MASTER <input id="masterVolume" type="range" min="0" max="1" step="0.05" aria-label="Master volume"></label>
                   <label>SFX <input id="sfxVolume" type="range" min="0" max="1" step="0.05" aria-label="SFX volume"></label>
+                  <label>Music <input id="musicVolume" type="range" min="0" max="1" step="0.05" aria-label="Music volume"></label>
                 </div>
                 <p class="pause-shortcut">BUILD DETAIL <kbd>B</kbd></p>
                 <button id="backToHubButton" class="pause-hub" type="button">BACK TO HUB</button>
@@ -289,40 +336,67 @@
             <div id="slotBRow" class="weapon-slot empty" data-slot="B"><span>B</span><strong id="slotBValue">—</strong></div>
             <span id="activeWeaponValue" class="sr-only">A: Starter</span>
           </section>
-          <section class="loadout-section items-section" aria-labelledby="itemsTitle">
-            <div class="loadout-section-heading"><h3 id="itemsTitle">ITEMS</h3><span>NOT YET AVAILABLE</span></div>
-            <div class="item-slots" aria-label="Empty item slots">
-              <div class="item-slot"><span>1</span><strong>—</strong></div>
-              <div class="item-slot"><span>2</span><strong>—</strong></div>
-              <div class="item-slot"><span>3</span><strong>—</strong></div>
-            </div>
-          </section>
-          <section id="deployablesSection" class="loadout-section deployables-section" aria-labelledby="deployablesTitle" hidden>
-            <div class="loadout-section-heading"><h3 id="deployablesTitle">DEPLOYABLES</h3></div>
-            <div class="deployable-slots"><div>SUMMON <strong>—</strong></div><div>TOWER <strong>—</strong></div></div>
+          <section class="loadout-section flight-tools" aria-label="Pilot status">
+            <button id="powerButton" type="button" disabled><span id="powerLabel"></span><strong id="powerValue"></strong></button>
+            <div><span>SPACE · DASH</span><strong id="dashState">READY</strong></div>
+            <div class="pilot-meter"><i id="dashFill"></i></div>
+            <div><span>KILL CHAIN</span><strong id="chainValue">×0</strong></div>
+            <div class="pilot-meter"><i id="chainFill"></i></div>
+            <strong id="shieldState">SHIELD 0 / 8</strong>
+            <section class="flight-readout" aria-label="Combat readout">
+              <h3>ACTIVE STATS</h3>
+              <div>Damage <strong id="readoutDamage"></strong></div>
+              <div>Attack rate <strong id="readoutRate"></strong></div>
+              <div>Move speed <strong id="readoutSpeed"></strong></div>
+              <div>Best chain <strong id="readoutChain">×0</strong></div>
+            </section>
+            <button id="deployKit" hidden type="button" disabled>R · FIELD KIT</button>
+            <button id="assistButton" type="button" aria-pressed="false">F · AUTO FIRE OFF</button>
+            <button id="pauseButton" type="button">ESC · PAUSE</button>
           </section>
         </aside>
+        <div id="flightPad" aria-hidden="true"><span>DRAG TO FLY · AUTO FIRE</span></div>
+        <div class="touch-strip">
+          <span id="touchShield">×0</span>
+          <button id="touchPause" type="button">PAUSE</button>
+          <button id="touchSwap" type="button">SWAP</button>
+          <button id="touchKit" type="button" hidden disabled>KIT</button>
+          <button id="touchPower" type="button" disabled>SKILL</button>
+          <button id="touchDash" type="button">DASH</button>
+        </div>
       </div>
     </section>
   </main>
 
-  <script src="settlement.js?v=20260925-ui-4b-template"></script>
-  <script src="battlefields.js?v=20260925-ui-4b-template"></script>
-  <script src="encounters.js?v=20260925-ui-4b-template"></script>
-  <script src="continuous-encounter.js?v=20260925-ui-4b-template"></script>
-  <script src="roster-planner.js?v=20260925-ui-4b-template"></script>
-  <script src="run-definitions.js?v=20260926-c2b-three-stage"></script>
-  <script src="roster-integration.js?v=20260926-c2b-three-stage"></script>
-  <script src="behaviors.js?v=20260925-ui-4b-template"></script>
-  <script src="weapons.js?v=20260925-ui-4b-template"></script>
-  <script src="build.js?v=20260925-ui-4b-template"></script>
-  <script src="equipment.js?v=20260925-ui-4b-template"></script>
-  <script src="layout.js?v=20260925-ui-4b-template"></script>
-  <script src="audio.js?v=20260925-ui-4b-template"></script>
-  <script src="enemy-discovery.js?v=20260925-ui-4b-template"></script>
-  <script src="telemetry.js?v=20260925-ui-4b-template"></script>
-  <script src="playtest-bridge.js?v=20260925-ui-4b-template"></script>
-  <script src="telemetry-ui.js?v=20260925-ui-4b-template"></script>
-  <script src="game.js?v=20260926-c2b-three-stage"></script>
+  <script src="settlement.js?v=20261218-zenith3"></script>
+  <script src="battlefields.js?v=20261218-zenith3"></script>
+  <script src="encounters.js?v=20261218-zenith3"></script>
+  <script src="continuous-encounter.js?v=20261218-zenith3"></script>
+  <script src="roster-planner.js?v=20261218-zenith3"></script>
+  <script src="run-definitions.js?v=20261218-zenith3"></script>
+  <script src="roster-integration.js?v=20261218-zenith3"></script>
+  <script src="behaviors.js?v=20261218-zenith3"></script>
+  <script src="weapons.js?v=20261218-zenith3"></script>
+  <script src="build.js?v=20261218-zenith3"></script>
+  <script src="equipment.js?v=20261218-zenith3"></script>
+  <script src="layout.js?v=20261218-zenith3"></script>
+  <script src="audio.js?v=20261218-zenith3"></script>
+  <script src="enemy-discovery.js?v=20261218-zenith3"></script>
+  <script src="telemetry.js?v=20261218-zenith3"></script>
+  <script src="playtest-bridge.js?v=20261218-zenith3"></script>
+  <script src="telemetry-ui.js?v=20261218-zenith3"></script>
+  <script src="pilot.js?v=20261218-zenith3"></script>
+  <script src="arena-art.js?v=20261218-zenith3"></script>
+  <script src="touch-controls.js?v=20261218-zenith3"></script>
+  <script src="campaign-roster.js?v=20261218-zenith3"></script>
+  <script src="campaign-boss.js?v=20261218-zenith3"></script>
+  <script src="campaign.js?v=20261218-zenith3"></script>
+  <script src="campaign-ui.js?v=20261218-zenith3"></script>
+  <script src="campaign-projectiles.js?v=20261218-zenith3"></script>
+  <script src="sector-layout.js?v=20261218-zenith3"></script>
+  <script src="field-kit.js?v=20261218-zenith3"></script>
+  <script src="field-art.js?v=20261218-zenith3"></script>
+  <script src="field-kit-art.js?v=20261218-zenith3"></script>
+  <script src="game.js?v=20261218-zenith3"></script>
 </body>
 </html>

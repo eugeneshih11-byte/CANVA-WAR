@@ -81,7 +81,10 @@ const deployablesSection = document.getElementById("deployablesSection");
 const playtestHudTools = document.getElementById("playtestHudTools");
 const playtestBuildDemoButton = document.getElementById("playtestBuildDemoButton");
 const playtestWaveComingButton = document.getElementById("playtestWaveComingButton");
+const campaignView = document.getElementById("campaignView");
+const campaignButton = document.getElementById("campaignButton");
 const APP_VIEWS = Object.freeze({
+  CAMPAIGN: "campaign",
   HUB: "hub",
   STAGE_REWARD_PREVIEW: "stageRewardPreview",
   STAGE_REWARD: "stageReward",
@@ -98,6 +101,7 @@ const APP_VIEWS = Object.freeze({
 });
 const appViews = Object.freeze({
   [APP_VIEWS.HUB]: hubView,
+  [APP_VIEWS.CAMPAIGN]: campaignView,
   [APP_VIEWS.STAGE_REWARD_PREVIEW]: stageRewardPreviewView,
   [APP_VIEWS.STAGE_REWARD]: stageRewardView,
   [APP_VIEWS.RESULTS]: resultsView,
@@ -115,23 +119,43 @@ let currentView = APP_VIEWS.HUB;
 const { RUN_END_REASONS, SCORE_TYPES, createRunSettlementState, awardScore,
   secureSettlementCheckpoint, selectSettlementState, calculateSettlement } = RunSettlement;
 const locationSearch = globalThis.location?.search || "";
-const isPlaytestMode = new URLSearchParams(locationSearch).get("playtest") === "1";
+const playtestParams = new URLSearchParams(locationSearch);
+const isPlaytestMode = playtestParams.get("playtest") === "1";
+const requestedRosterPolicy = playtestParams.get("rosterPolicy");
+const isCapacityRosterPlaytest = requestedRosterPolicy === "capacity-roster-v1";
 const isRosterPlanPlaytest = typeof RosterIntegration !== "undefined" &&
-  RosterIntegration.isEnabled(locationSearch);
+  (RosterIntegration.isEnabled(locationSearch) || isCapacityRosterPlaytest);
 const isMultiStagePlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isMultiStageEnabled(locationSearch);
 const isStageRewardPlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isStageRewardEnabled(locationSearch);
 const isThreeStagePlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isThreeStageEnabled(locationSearch);
+const isStageTwoCombatPlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isStageTwoCombatEnabled(locationSearch);
+const isStageTwoBossPlaytest = typeof RosterIntegration !== "undefined" &&
+  RosterIntegration.isStageTwoBossEnabled(locationSearch);
 const isSurvivabilityPlaytest = typeof RosterIntegration !== "undefined" &&
   RosterIntegration.isSurvivabilityEnabled(locationSearch);
 const configuredStages = Encounters.getStagesForSearch(locationSearch);
 const threeStageTechnicalFixture = isThreeStagePlaytest
   ? RosterIntegration.createThreeStageTechnicalFixture(configuredStages[0],
-    typeof RunDefinitions === "undefined" ? null : RunDefinitions) : null;
-const activeStages = threeStageTechnicalFixture?.runtimeStages ||
+    typeof RunDefinitions === "undefined" ? null : RunDefinitions,
+    { stageTwoCombat: isStageTwoCombatPlaytest, stageTwoBoss: isStageTwoBossPlaytest }) : null;
+const standardStages = threeStageTechnicalFixture?.runtimeStages ||
   (isMultiStagePlaytest ? RosterIntegration.createTechnicalStages(configuredStages[0]) : configuredStages);
+
+let activeStages = standardStages;
+let campaignCleared = Campaign.read();
+let campaignFirst = 0;
+let campaignRun = null;
+let campaignChart = null;
+const campaignNumber = () => campaignFirst ? campaignFirst + stageIndex : 0;
+const stageNumber = () => campaignNumber() || stageIndex + 1;
+function basePlayerStats() {
+  const base = RunBuild.PLAYER_BASE_STATS;
+  return campaignRun?.hull ? { ...base, maxHp: base.maxHp + campaignRun.hull } : base;
+}
 
 const saveStorageKey = "canva-war-save";
 let saveData = loadSave();
@@ -244,10 +268,9 @@ function saveGame() {
   }
 }
 
-function recordBossOneDefeat() {
-  if (!saveData.progression.defeatedBosses.includes("boss-1")) {
-    saveData.progression.defeatedBosses.push("boss-1");
-    saveGame();
+function recordBossDefeat(encounterId) {
+  if (!saveData.progression.defeatedBosses.includes(encounterId)) {
+    saveData.progression.defeatedBosses.push(encounterId);
   }
 }
 
@@ -269,6 +292,15 @@ let cameraRuntime = null;
 let fallbackBattlefieldSeed = 0x43414e56;
 const denierHazardDamageRuntime = EnemyBehaviors.createHazardDamageRuntime();
 const playerVelocity = { x: 0, y: 0 };
+let pilot = Pilot.create();
+let selectedShip = "comet";
+let dailyFlight = null;
+const recordsEnabled = !isPlaytestMode && !isRosterPlanPlaytest &&
+  !["battlefieldSeed", "prototype", "rosterPolicy"].some(key => playtestParams.has(key));
+const flightLogKey = "canva-war-flight-log-v1";
+let assistedAngle = null;
+const steering = { x: 0, y: 0 };
+let touchControls;
 let nextEnemyRuntimeId = 1;
 let boss = null;
 let hasBossSpawned = false;
@@ -276,10 +308,11 @@ let isBossDefeated = false;
 let bossDamageCooldown = 0;
 let buildState = RunBuild.createBuildState();
 let weapon = RunBuild.resolveWeaponStats(Weapons.STARTER, buildState);
-let playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+let playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
 let upgradeRng = null;
 let rewardRngSeed = null;
 let currentUpgradeChoices = [];
+let rerollAvailable = true;
 let weaponRuntime = createWeaponRuntime();
 let weaponSlots = [{ weaponId: Weapons.STARTER.id, runtime: weaponRuntime }];
 let activeWeaponSlotIndex = 0;
@@ -297,18 +330,6 @@ let victoryPresentationTimer = 0;
 const VICTORY_RESULTS_AUTO_RETURN_SECONDS = 6;
 const enemyStats = Object.fromEntries(Object.entries(Encounters.ENEMIES)
   .map(([type, definition]) => [type, definition.stats]));
-const enemyColors = {
-  normal: "#dc2626",
-  fast: "#f97316",
-  tank: "#7c3aed",
-  interceptor: "#eab308",
-  denier: "#be123c",
-  support: "#0f766e",
-  gunner: "#2563eb",
-  artillery: "#9333ea",
-  trapper: "#65a30d",
-  tether: "#0891b2"
-};
 const SPAWN_PLACEMENT_ATTEMPTS = 16;
 const MAX_DETERMINISTIC_SPAWN_CANDIDATES = 256;
 const COLLISION_EPSILON = 1e-7;
@@ -326,6 +347,10 @@ const BOSS_PHASES = Object.freeze({
   TELEGRAPH: "TELEGRAPH",
   CHARGE: "CHARGE",
   RECOVERY: "RECOVERY"
+});
+const RELAY_MARSHAL_PHASES = Object.freeze({
+  APPROACH: "APPROACH", GROUND_WARNING: "GROUND_WARNING",
+  BURST_TELEGRAPH: "BURST_TELEGRAPH", BURST: "BURST", RECOVERY: "RECOVERY"
 });
 let runPhase = null;
 let stageIndex = 0;
@@ -371,22 +396,29 @@ function configureWeaponLoadout(ids = [Weapons.STARTER.id]) {
   activeWeaponSlotIndex = 0;
   weaponRuntime = weaponSlots[0].runtime;
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[0].weaponId], buildState);
-  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
   return weaponSlots.map(slot => slot.weaponId);
 }
 
 const PLAYTEST_WEAPON_PRICE = 100;
 const PLAYTEST_EQUIPMENT_PRICE = 100;
-const PLAYTEST_PURCHASABLE_WEAPON_IDS = Object.freeze(Weapons.WEAPON_LIST
-  .map(weapon => weapon.id).filter(id => id !== Weapons.STARTER.id));
+const SHOP_WEAPON_PRICE = 12;
+const SHOP_EQUIPMENT_PRICE = 8;
 let preparationLoadout = [Weapons.STARTER.id];
 
-function ownedEquipmentIds() { return CanvaWarEquipment.normalizeOwned(saveData.unlocks.equipment); }
+function unlockedItems(catalog, ids) {
+  return catalog.filter(item => item.campaignStage
+    ? recordsEnabled && item.campaignStage <= campaignCleared
+    : ids.includes(item.id)).map(item => item.id);
+}
+function ownedEquipmentIds() {
+  return unlockedItems(Object.values(CanvaWarEquipment.EQUIPMENT), saveData.unlocks.equipment);
+}
 
 function ownedWeaponIds() {
   const owned = new Set(saveData.unlocks.weapons.filter(id => Weapons.DEFINITIONS[id]));
   owned.add(Weapons.STARTER.id);
-  return Weapons.WEAPON_LIST.map(weapon => weapon.id).filter(id => owned.has(id));
+  return unlockedItems(Weapons.WEAPON_LIST, [...owned]);
 }
 
 function hasDiscoveredCombo(comboId) {
@@ -413,7 +445,7 @@ function activateWeaponSlot(index, { record = true } = {}) {
   weaponRuntime = slot.runtime;
   weaponRuntime.attackHeld = false;
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[slot.weaponId], buildState);
-  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
   if (record) {
     const equipmentEvent = CanvaWarEquipment.onSwitch(equipmentRuntime, previousIndex, index);
     if (equipmentEvent?.kind === "relay-armed") {
@@ -437,7 +469,11 @@ function activateWeaponSlot(index, { record = true } = {}) {
 
 function switchActiveWeapon() {
   if (weaponSlots.length < 2 || !canAttack()) return false;
-  return activateWeaponSlot(activeWeaponSlotIndex === 0 ? 1 : 0);
+  const held = weaponRuntime.attackHeld;
+  if (!activateWeaponSlot(activeWeaponSlotIndex === 0 ? 1 : 0)) return false;
+  weaponRuntime.attackHeld = held;
+  assistedAngle = null;
+  return true;
 }
 
 function clearWeaponRuntime(runtime, { ready = false, disposed = false } = {}) {
@@ -463,6 +499,10 @@ function clearWeaponRuntime(runtime, { ready = false, disposed = false } = {}) {
 function clearWeaponActions({ ready = false } = {}) {
   for (const slot of weaponSlots) clearWeaponRuntime(slot.runtime, { ready });
   weaponEffects.length = 0;
+  // The same list owns active rounds, delayed Comet nodes and Flak afterbursts.
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    if (bullets[i].campaignPart) bullets.splice(i, 1);
+  }
 }
 
 function replaceWeaponSlot(index, weaponId) {
@@ -475,7 +515,7 @@ function replaceWeaponSlot(index, weaponId) {
   if (index === activeWeaponSlotIndex) {
     weaponRuntime = slot.runtime;
     weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponId], buildState);
-    playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+    playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
     renderBuildPanel();
   }
   return true;
@@ -491,6 +531,8 @@ function createUpgradeRng() {
 }
 
 function clearInput({ weaponReady = false } = {}) {
+  touchControls?.clear();
+  assistedAngle = null;
   Object.keys(keys).forEach(key => { keys[key] = false; });
   for (const slot of weaponSlots) {
     slot.runtime.attackHeld = false;
@@ -503,6 +545,10 @@ function resetHazardDamageRuntime() {
   denierHazardDamageRuntime.entrySequence = 0;
 }
 function clearIntroductionTransient() {
+  if (currentEnemyIntroduction) observeTelemetry("recordIntroductionEvent", () => ({
+    event: "interrupted", type: currentEnemyIntroduction.type }));
+  for (const type of introductionQueue) observeTelemetry("recordIntroductionEvent", () => ({
+    event: "cancelled", type }));
   introductionQueue = [];
   currentEnemyIntroduction = null;
   pendingWaveIndex = null;
@@ -511,7 +557,12 @@ function clearIntroductionTransient() {
 }
 function cancelPendingContinuousSpawn() {
   if (!pendingSpawnReservation) return;
-  ContinuousEncounter.cancelSpawn(encounterController, pendingSpawnReservation.reservation);
+  const reservation = pendingSpawnReservation.reservation;
+  if (ContinuousEncounter.cancelSpawn(encounterController, reservation) &&
+      reservation.phase === ContinuousEncounter.PHASES.WAVE_COMING) {
+    observeTelemetry("recordComingRefund", () => ({ area: reservation.area }));
+  }
+  observeTelemetry("recordIntroductionEvent", () => ({ event: "cancelled", type: pendingSpawnReservation.enemy.type }));
   const index = encounterController.pendingReservations.findIndex(item =>
     item.reservation.id === pendingSpawnReservation.reservation.id);
   if (index >= 0) encounterController.pendingReservations.splice(index, 1);
@@ -523,6 +574,7 @@ function beginSpawnIntroduction(type, reservation) {
   if (!definition) return false;
   pendingSpawnReservation = reservation;
   introductionQueue = [type];
+  observeTelemetry("recordIntroductionEvent", () => ({ event: "queued", type }));
   pendingWaveIndex = null;
   currentEnemyIntroduction = null;
   runPhase = RUN_PHASES.INTRODUCTION_PENDING;
@@ -539,6 +591,7 @@ function showNextEnemyIntroduction() {
   runPhase = RUN_PHASES.INTRODUCTION_ACTIVE;
   clearInput();
   observeTelemetry("recordEnemyIntroduction", () => ({ enemyType: type }));
+  observeTelemetry("recordIntroductionEvent", () => ({ event: "shown", type }));
   audioManager.play("enemyIntroduction");
   updateArenaPresentation();
   enemyIntroductionContinue.focus?.();
@@ -553,6 +606,7 @@ function beginEnemyIntroductions(waveIndex, { preserveWeaponCooldown = false } =
   const undiscovered = planned.filter(type => !enemyDiscovery.has(type));
   const suppressed = planned.filter(type => enemyDiscovery.has(type));
   introductionQueue = undiscovered;
+  for (const type of undiscovered) observeTelemetry("recordIntroductionEvent", () => ({ event: "queued", type }));
   observeTelemetry("recordEnemyEligibility", () => ({
     eligibleTypes,
     newlyUnlockedTypes: planned.slice(), newlyIntroducedTypes: undiscovered.slice(),
@@ -569,6 +623,7 @@ function beginEnemyIntroductions(waveIndex, { preserveWeaponCooldown = false } =
 }
 function dismissEnemyIntroduction() {
   if (runPhase !== RUN_PHASES.INTRODUCTION_ACTIVE) return false;
+  observeTelemetry("recordIntroductionEvent", () => ({ event: "dismissed", type: currentEnemyIntroduction?.type }));
   clearInput();
   if (introductionQueue.length) {
     currentEnemyIntroduction = null;
@@ -578,12 +633,14 @@ function dismissEnemyIntroduction() {
   if (pendingSpawnReservation) {
     const pending = pendingSpawnReservation;
     pendingSpawnReservation = null;
+    currentEnemyIntroduction = null;
     clearIntroductionTransient();
     runPhase = RUN_PHASES.WAVE_ACTIVE;
     finalizeContinuousSpawn(pending);
     return true;
   }
   const preserveWeaponCooldown = pendingIntroductionPreservesWeaponCooldown;
+  currentEnemyIntroduction = null;
   clearIntroductionTransient();
   runPhase = RUN_PHASES.WAVE_ACTIVE;
   clearInput({ weaponReady: !preserveWeaponCooldown });
@@ -592,7 +649,9 @@ function dismissEnemyIntroduction() {
 function battlefieldActorFootprints() {
   return [
     { id: "player", width: player.width, height: player.height },
-    ...Object.entries(Encounters.ENEMIES).map(([id, definition]) => ({ id,
+    ...Object.entries(Encounters.ENEMIES)
+      .filter(([id, definition]) => !definition.campaignStage || campaignRun?.roster.includes(id))
+      .map(([id, definition]) => ({ id,
       width: definition.stats.width, height: definition.stats.height })),
     ...Object.entries(Encounters.BOSSES).map(([id, definition]) => ({ id,
       width: definition.stats.width, height: definition.stats.height }))
@@ -632,9 +691,11 @@ function battlefieldTelemetry() {
   } : {};
 }
 function initializeBattlefield(stage, placePlayer = false, seed = null) {
-  battlefieldRuntime = Battlefields.createRuntime(stage.battlefieldId, {
-    seed: seed ?? createBattlefieldSeed(), actorFootprints: battlefieldActorFootprints()
-  });
+  const actorFootprints = battlefieldActorFootprints();
+  const fieldSeed = seed ?? createBattlefieldSeed();
+  const sector = campaignRun ? SectorLayout.create(stage.number, fieldSeed,
+    Battlefields.getDefinition(stage.battlefieldId), actorFootprints) : null;
+  battlefieldRuntime = Battlefields.createRuntime(stage.battlefieldId, { seed: fieldSeed, actorFootprints, sector });
   cameraRuntime = GameLayout.createCamera(canvas.width, canvas.height);
   if (placePlayer) {
     player.x = battlefieldRuntime.definition.playerSpawn.x;
@@ -644,10 +705,13 @@ function initializeBattlefield(stage, placePlayer = false, seed = null) {
   return battlefieldRuntime;
 }
 function rosterPlanSummary() {
-  if (!attemptRosterPlan) return { enabled: false };
+  if (!attemptRosterPlan) return { enabled: false, activePolicy: "default-stage-1",
+    attemptSeed: battlefieldRuntime?.seed ?? null };
   const activeDefinition = stageRuntime?.definition || activeStages[Math.min(stageIndex, activeStages.length - 1)];
   const stage = RosterIntegration.stagePlan(attemptRosterPlan, activeDefinition.id);
-  return { enabled: true, ...(isMultiStagePlaytest ? { multiStage: true } : {}),
+  return { enabled: true, activePolicy: attemptRosterPlan.policyVersion ||
+      attemptRosterPlan.experimentId || "roster-plan-v1",
+    ...(isMultiStagePlaytest ? { multiStage: true } : {}),
     ...(isStageRewardPlaytest ? { stageReward: true } : {}),
     ...(isThreeStagePlaytest ? { threeStage: true, runId: attemptRosterPlan.runId,
       definitionVersion: attemptRosterPlan.definitionVersion } : {}),
@@ -680,16 +744,36 @@ function renderRosterPlanInspector() {
 function initializeAttemptRosterPlan() {
   attemptRosterPlan = null;
   rosterPlanningFailure = null;
+  if (requestedRosterPolicy !== null) {
+    const seedText = playtestParams.get("battlefieldSeed");
+    if (!isPlaytestMode || !isCapacityRosterPlaytest ||
+        !/^(0|[1-9]\d*)$/.test(seedText || "") ||
+        Number(seedText) > 0xffffffff ||
+        ["rosterPlan", "multiStage", "stageReward", "threeStage", "prototype"].some(key => playtestParams.has(key))) {
+      const error = new Error("capacity-roster-v1 requires playtest=1 and an explicit uint32 battlefieldSeed, without other roster, Stage, or prototype flags");
+      error.code = "INVALID_ROSTER_POLICY_CONFIG";
+      rosterPlanningFailure = Object.freeze({ enabled: true, attemptSeed: battlefieldRuntime?.seed ?? null,
+        code: error.code, message: error.message });
+      observeTelemetry("recordRosterPlanFailure", () => rosterPlanningFailure);
+      renderRosterPlanInspector();
+      throw error;
+    }
+  }
   if (!isRosterPlanPlaytest) return null;
   try {
-    attemptRosterPlan = generateAttemptRosterPlan({ catalog: Encounters.ENEMIES,
+    const options = { catalog: Encounters.ARCADE_ENEMIES,
       stageDefinition: activeStages[0], continuous: ContinuousEncounter,
       ...(isThreeStagePlaytest ? { fixture: threeStageTechnicalFixture,
         battlefields: Battlefields.DEFINITIONS,
         bosses: Encounters.BOSSES, runDefinitions: RunDefinitions } :
         isMultiStagePlaytest ? { stageDefinitions: activeStages,
         experiment: RosterIntegration.MULTI_STAGE_EXPERIMENT } : {}),
-      planner: RosterPlanner, seed: battlefieldRuntime.seed });
+      planner: RosterPlanner, seed: battlefieldRuntime.seed };
+    attemptRosterPlan = isCapacityRosterPlaytest
+      ? RosterIntegration.createCapacityStageOnePlan({ ...options,
+        battlefields: Battlefields.DEFINITIONS, bosses: Encounters.BOSSES,
+        runDefinitions: RunDefinitions })
+      : generateAttemptRosterPlan(options);
     return attemptRosterPlan;
   } catch (error) {
     rosterPlanningFailure = Object.freeze({ enabled: true, attemptSeed: battlefieldRuntime?.seed ?? null,
@@ -705,6 +789,12 @@ function getWaveEligibleEnemyTypes(waveIndex) {
   return RosterIntegration.waveEligibility(attemptRosterPlan, stageRuntime.definition.id, waveIndex);
 }
 function clearBattlefieldRuntime() {
+  ArenaArt.clear();
+  if (campaignRun) {
+    FieldKit.clearArena(campaignRun.kit);
+    campaignRun.kit.slot = null;
+  }
+  pilot.powerTime = pilot.drops.length = 0;
   battlefieldRuntime = null;
   cameraRuntime = null;
   enemies.length = 0;
@@ -759,6 +849,11 @@ function setPlaytestSurvivability(enabled, { record = true } = {}) {
 }
 
 function clearStageRuntimeForTransition() {
+  if (campaignRun) FieldKit.clearArena(campaignRun.kit);
+  ArenaArt.clear();
+  pilot.powerTime = pilot.drops.length = 0;
+  pilot.dashTime = pilot.recovery = pilot.cooldown = 0;
+  pilot.chain = pilot.chainTime = 0;
   cancelPendingContinuousSpawn();
   clearIntroductionTransient();
   clearWeaponActions();
@@ -822,16 +917,20 @@ function enterStage() {
   runPhase = RUN_PHASES.STAGE_ENTER;
   const definition = activeStages[stageIndex];
   if (!battlefieldRuntime || battlefieldRuntime.id !== definition.battlefieldId) {
-    const stageSeed = attemptRosterPlan
+    const stageSeed = campaignRun ? definition.seed : attemptRosterPlan
       ? RosterIntegration.deriveStageSeed(attemptRosterPlan.seed, definition.id, stageIndex) : null;
     initializeBattlefield(definition, true, stageSeed);
   }
   stageRuntime = { definition, waveIndex: 0, recentTemplates: [], completed: false };
+  if (campaignRun) {
+    stageRuntime.pads = SectorLayout.pads(definition.number, definition.seed, battlefieldRuntime, Battlefields);
+    stageRuntime.boostTime = 0;
+  }
   encounterController = ContinuousEncounter.createController({ waveCount: definition.waveCount,
     seed: battlefieldRuntime.seed });
-  runSettlementState.progress.stage = stageIndex + 1;
+  runSettlementState.progress.stage = stageNumber();
   recordStageLifecycle("stage-start");
-  startWave(0, { preserveWeaponCooldown: isMultiStagePlaytest && stageIndex > 0 });
+  startWave(0, { preserveWeaponCooldown: (isMultiStagePlaytest || !!campaignRun) && stageIndex > 0 });
 }
 // Reserved hooks: no live clear, Boss or performance awards exist yet.
 function getEncounterAwards(type, runtime) {
@@ -844,6 +943,8 @@ function completeCurrentEncounter(type, runtime) {
   observeTelemetry("finishEncounter", () => ({ outcome: "clear", player: telemetryPlayer() }));
 }
 function enterIntermission() {
+  if (campaignRun) FieldKit.clearDrops(campaignRun.kit);
+  pilot.powerTime = pilot.drops.length = 0;
   completeCurrentEncounter("wave", waveRuntime);
   runPhase = RUN_PHASES.INTERMISSION;
   intermissionTimer = 0;
@@ -874,14 +975,31 @@ function handleLogicalWaveComplete(fill) {
     target: encounterController.comingTarget, budgetArea: encounterController.comingBudgetArea }));
 }
 function startBossEncounter() {
+  pilot.dashTime = 0;
   const definition = Encounters.BOSSES[stageRuntime.definition.boss];
-  bossRuntime = { encounterId: definition.id, elapsedTime: 0, damageTaken: 0,
-    analysis: definition.analysis, isComplete: false, phase: BOSS_PHASES.CHASE,
-    phaseElapsed: 0, chaseDuration: definition.chargeCycle.initialChaseDuration,
-    chargeDirectionX: 0, chargeDirectionY: 0, collisionPhase: BOSS_PHASES.CHASE,
-    navigationRuntime: Battlefields.createNavigationRuntime(0) };
+  bossRuntime = definition.id === "boss-2-relay-marshal"
+    ? { encounterId: definition.id, elapsedTime: 0, damageTaken: 0,
+      analysis: definition.analysis, isComplete: false, phase: RELAY_MARSHAL_PHASES.APPROACH,
+      phaseElapsed: 0, collisionPhase: RELAY_MARSHAL_PHASES.APPROACH,
+      navigationRuntime: Battlefields.createNavigationRuntime(0),
+      relay: { runtimeId: "boss-2-relay", hp: definition.relayCycle.relayHp,
+        maxHp: definition.relayCycle.relayHp, x: 0, y: 0,
+        width: definition.relayCycle.relayWidth, height: definition.relayCycle.relayHeight },
+      hazards: [], projectiles: [], hazardDamageRuntime: EnemyBehaviors.createHazardDamageRuntime(),
+      nextHazardId: 1, nextProjectileId: 1, burstShotsFired: 0,
+      burstDirectionX: 1, burstDirectionY: 0 }
+    : { encounterId: definition.id, elapsedTime: 0, damageTaken: 0,
+      analysis: definition.analysis, isComplete: false, phase: BOSS_PHASES.CHASE,
+      phaseElapsed: 0, chaseDuration: definition.chargeCycle.initialChaseDuration,
+      chargeDirectionX: 0, chargeDirectionY: 0, collisionPhase: BOSS_PHASES.CHASE,
+      navigationRuntime: Battlefields.createNavigationRuntime(0) };
   runSettlementState.progress.currentEncounter = { id: definition.id, type: "boss" };
   spawnBoss();
+  if (campaignRun) {
+    bossRuntime.campaign = CampaignBoss.create(stageNumber());
+    boss.hp = boss.maxHp = stageRuntime.definition.bossHp;
+  }
+  if (definition.id === "boss-2-relay-marshal") syncRelayMarshalTarget();
   EnemyBehaviors.clearTransient(enemies, hazards);
   resetHazardDamageRuntime();
   runPhase = RUN_PHASES.BOSS_ACTIVE;
@@ -895,23 +1013,33 @@ function completeBossEncounter() {
   bossRuntime.isComplete = true;
   completeCurrentEncounter("boss", bossRuntime);
   isBossDefeated = true;
+  if (bossRuntime.encounterId === "boss-2-relay-marshal") {
+    bossRuntime.hazards.length = 0;
+    bossRuntime.projectiles.length = 0;
+  }
   boss = null;
   stageRuntime.completed = true;
   runSettlementState.progress.completedStages += 1;
-  if (isMultiStagePlaytest) {
+  if (isMultiStagePlaytest || campaignRun) {
     // The Boss encounter awards and its completion are already applied. Replace the
     // encounter checkpoint so the secured snapshot also contains the Stage clear.
     secureSettlementCheckpoint(runSettlementState);
+    if (campaignRun) {
+      campaignCleared = Campaign.clear(campaignCleared, stageNumber());
+      saveData.progression.highestStage = Math.max(saveData.progression.highestStage, stageNumber());
+      recordBossDefeat(bossRuntime.encounterId);
+      saveGame();
+    }
     recordStageLifecycle("boss-clear");
     recordStageLifecycle("checkpoint-secured", {
       checkpoint: runSettlementState.securedCheckpoint
     });
   } else {
-    recordBossOneDefeat();
+    recordBossDefeat(bossRuntime.encounterId);
     saveData.progression.highestStage = Math.max(saveData.progression.highestStage, stageIndex + 1);
     saveGame();
   }
-  runPhase = isMultiStagePlaytest ? RUN_PHASES.BOSS_CLEAR : RUN_PHASES.STAGE_CLEAR;
+  runPhase = isMultiStagePlaytest || campaignRun ? RUN_PHASES.BOSS_CLEAR : RUN_PHASES.STAGE_CLEAR;
   stageClearTimer = 0;
   bullets.length = 0;
   clearWeaponActions();
@@ -924,8 +1052,17 @@ function handleStageReward(stageContext) {
   // Architectural boundary only: no reward or healing.
 }
 function takeDamage(amount, enemyType) {
+  if (!playtestSurvivabilityEnabled && amount > 0 && player.hp > 0) {
+    const result = Pilot.hit(pilot);
+    if (result === "evade") return;
+    combatFlash(player, result === "block" ? "shield" : "hurt");
+    if (result === "block") {
+      audioManager.play("dash");
+      return;
+    }
+  }
   const hpBefore = player.hp;
-  const appliedDamage = playtestSurvivabilityEnabled ? 0 : amount;
+  const appliedDamage = playtestSurvivabilityEnabled ? 0 : CanvaWarEquipment.onBeforeDamage(equipmentRuntime, amount, player.maxHp);
   player.hp = Math.max(0, player.hp - appliedDamage);
   const equipmentEvent = playtestSurvivabilityEnabled ? null
     : CanvaWarEquipment.onDamage(equipmentRuntime, hpBefore - player.hp);
@@ -1032,6 +1169,22 @@ const mouse = {
 
 function renderMetaView(view) {
   if (view === APP_VIEWS.HUB) {
+    campaignButton.hidden = !recordsEnabled;
+    document.getElementById("campaignProgress").textContent = campaignCleared === 100
+      ? "★ 100 / 100" : campaignCleared + " / 100";
+  }
+  if (view === APP_VIEWS.CAMPAIGN && campaignView.ownerDocument) {
+    campaignChart ??= CampaignUI.mount(campaignView, {
+      onLaunch: openChapter, onBack: () => { showView(APP_VIEWS.HUB); campaignButton.focus(); }
+    });
+    campaignChart.render({ cleared: campaignCleared, chapters: Campaign.chapters });
+    document.getElementById("campaignLaunch")?.focus?.({ preventScroll: true });
+  }
+  if (view === APP_VIEWS.HUB || view === APP_VIEWS.SHOP) {
+    const badge = document.getElementById("shopBadge");
+    if (badge) badge.hidden = !hasFreeWeaponChoice();
+  }
+  if (view === APP_VIEWS.HUB) {
     const hubPoints = document.getElementById("hubPoints");
     if (hubPoints) hubPoints.textContent = saveData.progression.points;
     const card = document.getElementById("lastRunCard");
@@ -1049,6 +1202,7 @@ function renderMetaView(view) {
     renderShop();
   }
   if (view === APP_VIEWS.ARMORY) renderArmory();
+  if (view === APP_VIEWS.DEPLOYABLES) renderFieldGuide();
   if (view === APP_VIEWS.EQUIPMENT) renderEquipment();
   if (view === APP_VIEWS.PREPARATION) renderPreparation();
   if (view === APP_VIEWS.ARCHIVE) renderArchive();
@@ -1056,10 +1210,20 @@ function renderMetaView(view) {
   if (view === APP_VIEWS.CODEX) renderEnemyCodex();
 }
 
+function openChapter(first) {
+  if (!recordsEnabled || ![APP_VIEWS.CAMPAIGN, APP_VIEWS.HUB].includes(currentView) ||
+      !Campaign.canStart(first, campaignCleared)) return false;
+  campaignFirst = first;
+  dailyFlight = null;
+  return showView(APP_VIEWS.PREPARATION);
+}
+
 function showView(view) {
+  if (view === APP_VIEWS.CAMPAIGN && (!recordsEnabled ||
+      ![APP_VIEWS.HUB, APP_VIEWS.PREPARATION, APP_VIEWS.RESULTS].includes(currentView))) return false;
   if (!appViews[view]) return false;
   if (view === APP_VIEWS.STAGE_REWARD_PREVIEW && (!isPlaytestMode || currentView !== APP_VIEWS.HUB)) return false;
-  if (view === APP_VIEWS.STAGE_REWARD && (!isStageRewardPlaytest || currentView !== APP_VIEWS.GAME ||
+  if (view === APP_VIEWS.STAGE_REWARD && ((!isStageRewardPlaytest && !campaignRun) || currentView !== APP_VIEWS.GAME ||
       runPhase !== RUN_PHASES.STAGE_REWARD || !hasNextStage())) return false;
   clearInput();
   if (view === APP_VIEWS.RESULTS) {
@@ -1068,6 +1232,15 @@ function showView(view) {
   }
   Object.entries(appViews).forEach(([id, element]) => { element.hidden = id !== view; });
   currentView = view;
+  if (view === APP_VIEWS.HUB || view === APP_VIEWS.CAMPAIGN) {
+    campaignFirst = 0;
+    campaignRun = null;
+    activeStages = standardStages;
+  }
+  if (view === APP_VIEWS.HUB) {
+    dailyFlight = null;
+    renderFlightLog();
+  }
   renderMetaView(view);
   if (view === APP_VIEWS.HUB) {
     isPauseOpen = false;
@@ -1140,14 +1313,28 @@ function getStageRewardTestChoices() {
     .filter(reward => RunBuild.canSelectReward(buildState, reward.id, loadout))
     .filter(reward => {
       const preview = RunBuild.applyReward(buildState, reward.id, { playerHp: player.hp,
-        basePlayer: RunBuild.PLAYER_BASE_STATS, loadout });
+        basePlayer: basePlayerStats(), loadout });
       return preview.applied && preview.discoveries.length === 0;
     }).slice(0, 2);
 }
 
 function renderStageRewardSelection() {
   if (!stageRewardSelection) return;
-  stageRewardContext.textContent = `STAGE ${stageIndex + 1} COMPLETE · CHECKPOINT SECURED`;
+  if (campaignRun) {
+    const n = stageNumber();
+    stageRewardView.dataset.campaign = "true";
+    document.getElementById("rewardKicker").textContent = `CHAPTER ${Math.ceil(n / 5)}  /  STAGE ${n} CLEARED`;
+    stageRewardTitle.textContent = "CHOOSE YOUR UPGRADE";
+    stageRewardContext.textContent = `NEXT   ·   ${CampaignBoss.title(n + 1).toUpperCase()}   /   ${activeStages[stageIndex + 1].waveCount} WAVES`;
+    const loot = Campaign.unlocks(n);
+    stageRewardDescription.textContent = (loot.length ? "Unlocked " + loot.join(", ") + " for the Hangar. " : "") +
+      "Upgrades stack until the end of this chapter.";
+    stageRewardContinueHint.textContent = `HP ${Number(player.hp.toFixed(2))} / ${player.maxHp}   ·   Choose one to fly on to Stage ${n + 1}.`;
+    stageRewardError.textContent = "";
+    renderStageRewardCards(stageRewardCards, Campaign.rewards, chooseStageReward);
+    return;
+  }
+  stageRewardContext.textContent = `STAGE ${stageNumber()} COMPLETE · CHECKPOINT SECURED`;
   stageRewardDescription.textContent =
     `Choose one temporary Run effect for Stage ${stageIndex + 2}. These deterministic Playtest fixtures are not final Stage Reward content.`;
   stageRewardContinueHint.textContent = `Choose one effect to continue to Stage ${stageIndex + 2}.`;
@@ -1160,7 +1347,12 @@ function renderStageRewardSelection() {
 }
 
 function openStageRewardSelection() {
-  if (!isStageRewardPlaytest || runPhase !== RUN_PHASES.STAGE_REWARD || !hasNextStage()) return false;
+  if ((!isStageRewardPlaytest && !campaignRun) || runPhase !== RUN_PHASES.STAGE_REWARD || !hasNextStage()) return false;
+  if (campaignRun) {
+    stageRewardSelection = { stageId: stageRuntime.definition.id, choices: Campaign.rewards.map(r => r.id), applied: false };
+    renderStageRewardSelection();
+    return showView(APP_VIEWS.STAGE_REWARD);
+  }
   const choices = getStageRewardTestChoices().map(reward => reward.id);
   stageRewardSelection = { stageId: stageRuntime.definition.id, choices, applied: false,
     selectedRewardId: null, error: choices.length === 2 ? "" :
@@ -1172,11 +1364,31 @@ function openStageRewardSelection() {
 }
 
 function chooseStageReward(rewardId) {
-  if (!isStageRewardPlaytest || currentView !== APP_VIEWS.STAGE_REWARD ||
+  if ((!isStageRewardPlaytest && !campaignRun) || currentView !== APP_VIEWS.STAGE_REWARD ||
       runPhase !== RUN_PHASES.STAGE_REWARD || !stageRewardSelection ||
       stageRewardSelection.applied || stageRewardSelection.applying || stageRewardSelection.error ||
       !hasNextStage() || stageRewardSelection.stageId !== stageRuntime?.definition.id ||
       !stageRewardSelection.choices.includes(rewardId)) return false;
+  if (campaignRun) {
+    stageRewardSelection.applied = true;
+    stageRewardSelection.selectedRewardId = rewardId;
+    if (rewardId === "repair") {
+      campaignRun.hull++;
+      playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
+      player.maxHp = playerStats.maxHp;
+      player.hp = Math.min(player.maxHp, player.hp + 3);
+    } else if (rewardId === "salvo") {
+      campaignRun.salvos++;
+    } else if (rewardId === "capacitor") {
+      pilot.chargeMultiplier = 1 + ++campaignRun.capacitors * 0.2;
+      pilot.energy = 100;
+      pilot.shield = true;
+    }
+    renderBuildPanel();
+    runPhase = RUN_PHASES.NEXT_STAGE_ENTER;
+    showView(APP_VIEWS.GAME);
+    return true;
+  }
   stageRewardSelection.applying = true;
   const hpBefore = player.hp;
   const buildBefore = RunBuild.createBuildState(buildState);
@@ -1184,7 +1396,7 @@ function chooseStageReward(rewardId) {
   let result;
   try {
     result = RunBuild.applyReward(buildState, rewardId, { playerHp: player.hp,
-      basePlayer: RunBuild.PLAYER_BASE_STATS, loadout });
+      basePlayer: basePlayerStats(), loadout });
   } catch (error) {
     result = null;
     stageRewardSelection.error = `STAGE REWARD TEST ERROR — ${error?.message || "Build application failed"}. Stage ${stageIndex + 2} is blocked.`;
@@ -1205,7 +1417,7 @@ function chooseStageReward(rewardId) {
   stageRewardSelection.selectedRewardId = rewardId;
   buildState = result.buildState;
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[activeWeaponSlotIndex].weaponId], buildState);
-  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
   player.speed = playerStats.speed;
   player.maxHp = playerStats.maxHp;
   player.hp = Math.min(player.maxHp, result.playerHp ?? player.hp);
@@ -1247,6 +1459,15 @@ function deepFreezePlainData(value) {
 function resultProgressLabel(endReason, progress) {
   if (!progress) return "NO SECURED CHECKPOINT";
   const stage = `STAGE ${progress.stage}`;
+  if (campaignRun) {
+    const index = progress.stage - campaignFirst;
+    if (progress.completedStages > index) return stage + " · BOSS DEFEATED";
+    if (progress.currentEncounter?.type === "boss") return stage + " · BOSS";
+    const prior = activeStages.slice(0, index).reduce((sum, s) => sum + s.waveCount, 0);
+    const waves = progress.completedWaves - prior;
+    return endReason === RUN_END_REASONS.ABANDON ? stage + " · WAVE " + waves + " CLEARED"
+      : waves >= activeStages[index].waveCount ? stage + " · BOSS" : stage + " · WAVE " + (waves + 1);
+  }
   if (endReason === RUN_END_REASONS.VICTORY || progress.completedStages > 0) return `${stage} · BOSS DEFEATED`;
   if (progress.completedBossEncounters > 0) return `${stage} · BOSS DEFEATED`;
   if (endReason === RUN_END_REASONS.ABANDON) return `${stage} · WAVE ${progress.completedWaves} CLEARED`;
@@ -1262,11 +1483,15 @@ function createRunResultSummary(endReason, settlement) {
   return Object.freeze({
     endReason,
     outcome: endReason === RUN_END_REASONS.VICTORY
-      ? (isMultiStagePlaytest ? "TEST VICTORY" : "VICTORY")
+      ? (campaignRun ? (stageNumber() === 100 ? "CAMPAIGN CLEAR" : "CHAPTER CLEAR") :
+        isMultiStagePlaytest ? "TEST VICTORY" : "VICTORY")
       : endReason === RUN_END_REASONS.DEATH ? "DEFEAT" : "RUN ABANDONED",
     ...(isMultiStagePlaytest ? { technicalValidation: true } : {}),
+    campaignFirst, finale: campaignFirst === 96 && endReason === RUN_END_REASONS.VICTORY,
     progressLabel: progress ? `${prefix}${progressDetail}` : progressDetail,
     score: settlement?.finalScore ?? 0,
+    bestChain: pilot.bestChain,
+    shipId: pilot.shipId, daily: dailyFlight, casts: pilot.casts, collected: pilot.collected, kills: pilot.kills,
     pointsEarned: settlement?.points ?? 0,
     totalPoints: saveData.progression.points,
     weaponA: Weapons.DEFINITIONS[weaponSlots[0]?.weaponId]?.name || "—",
@@ -1280,8 +1505,15 @@ function createRunResultSummary(endReason, settlement) {
 function renderResults() {
   const summary = lastRunSummary;
   if (!summary) return;
+  if (summary.campaignFirst) resultsView.dataset.campaign = "true";
+  else delete resultsView.dataset.campaign;
+  if (summary.finale) resultsView.dataset.finale = "true";
+  else delete resultsView.dataset.finale;
+  document.getElementById("resultsKicker").textContent = summary.finale ? "100 / 100  ·  ECLIPSE CROWN DEFEATED"
+    : summary.campaignFirst ? "CHAPTER " + Math.ceil(summary.campaignFirst / 5) + "  /  " +
+      Campaign.chapters[(summary.campaignFirst - 1) / 5].name.toUpperCase() : "RUN RESULTS";
   const values = {
-    resultsOutcome: summary.outcome, resultsProgress: summary.progressLabel,
+    resultsOutcome: summary.outcome, resultsProgress: summary.finale ? "The last signal fades. All 100 stages are clear." : summary.progressLabel,
     resultsScore: formatResultNumber(summary.score),
     resultsPoints: `+${formatResultNumber(summary.pointsEarned)}`,
     resultsTotalPoints: formatResultNumber(summary.totalPoints),
@@ -1292,11 +1524,21 @@ function renderResults() {
   for (const [id, value] of Object.entries(values)) document.getElementById(id).textContent = value;
   resultsReturnButton.textContent = resultsReplay ? "BACK TO HUB"
     : summary.endReason === RUN_END_REASONS.VICTORY ? "CONTINUE" : "RETURN TO HUB";
+  if (summary.campaignFirst && !resultsReplay) resultsReturnButton.textContent = "STAR CHART";
+  document.getElementById("retryRun").hidden = resultsReplay;
+  document.getElementById("retryRun").textContent = summary.campaignFirst ? "REPLAY CHAPTER" : "PLAY AGAIN";
+  document.getElementById("resultsChain").textContent = `BEST CHAIN  ×${summary.bestChain}`;
+  const count = (n, label) => n + " " + label + (n === 1 ? "" : "S");
+  document.getElementById("sortieStats").textContent = [
+    summary.campaignFirst ? "CAMPAIGN" : summary.daily ? "DAILY " + summary.daily.date : isPlaytestMode ? "PLAYTEST" : "ARCADE",
+    Pilot.ships[summary.shipId].name, count(summary.kills, "KILL"), count(summary.casts, "CAST"),
+    count(summary.collected, "PICKUP")
+  ].join("  ·  ");
   renderResultsCountdown();
 }
 
 function renderResultsCountdown() {
-  document.getElementById("resultsCountdown").textContent = !resultsReplay &&
+  document.getElementById("resultsCountdown").textContent = !resultsReplay && !lastRunSummary?.campaignFirst &&
     lastRunSummary?.endReason === RUN_END_REASONS.VICTORY
     ? `Returning to Hub in ${Math.ceil(Math.max(0, VICTORY_RESULTS_AUTO_RETURN_SECONDS - victoryPresentationTimer))}s`
     : "";
@@ -1304,6 +1546,7 @@ function renderResultsCountdown() {
 
 function presentRunResult(endReason, settlement = settleRun(endReason)) {
   lastRunSummary = createRunResultSummary(endReason, settlement);
+  if (recordsEnabled && !campaignRun && endReason !== RUN_END_REASONS.ABANDON) recordFlight(lastRunSummary);
   resultsReplay = false;
   victoryPresentationTimer = 0;
   showView(APP_VIEWS.RESULTS);
@@ -1316,9 +1559,12 @@ function openLastRunSummary() {
 }
 
 resultsReturnButton.addEventListener("click", () => {
-  if (currentView === APP_VIEWS.RESULTS) showView(APP_VIEWS.HUB);
+  if (currentView === APP_VIEWS.RESULTS) showView(!resultsReplay && campaignFirst ? APP_VIEWS.CAMPAIGN : APP_VIEWS.HUB);
 });
 document.getElementById("viewSummaryButton").addEventListener("click", openLastRunSummary);
+document.getElementById("retryRun").addEventListener("click", () => {
+  if (currentView === APP_VIEWS.RESULTS && !resultsReplay) deployPreparation();
+});
 
 function startGameplay() {
   audioManager.unlock();
@@ -1342,6 +1588,65 @@ function startGameplay() {
   return true;
 }
 
+function todayFlight() {
+  const date = new Date().toISOString().slice(0, 10);
+  const day = Date.parse(date) / 86400000;
+  const seed = Math.imul(day, 0x9e3779b1) >>> 0;
+  return Object.freeze({ date, seed, shipId: Object.keys(Pilot.ships)[day % 3] });
+}
+function readFlightLog() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(flightLogKey)); } catch { /* Storage is optional. */ }
+  const score = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  return { best: score(saved?.best), daily: score(saved?.daily),
+    date: typeof saved?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.date) ? saved.date : "" };
+}
+function recordFlight(summary) {
+  const log = readFlightLog();
+  if (summary.daily) {
+    if (summary.daily.date < log.date) return;
+    log.daily = Math.max(summary.score, log.date === summary.daily.date ? log.daily : 0);
+    log.date = summary.daily.date;
+  } else log.best = Math.max(summary.score, log.best);
+  try { localStorage.setItem(flightLogKey, JSON.stringify(log)); } catch { /* Never block results. */ }
+}
+function renderFlightLog() {
+  document.getElementById("dailyButton").hidden = !recordsEnabled;
+  if (!recordsEnabled) return;
+  const log = readFlightLog(), today = todayFlight();
+  document.getElementById("arcadeRecord").textContent = log.best ? "BEST " + formatResultNumber(log.best) : "";
+  document.getElementById("dailyRecord").textContent = today.date === log.date
+    ? "BEST " + formatResultNumber(log.daily) : Pilot.ships[today.shipId].name + "  /  " + today.date.slice(5).replace("-", "·");
+}
+
+function renderHangar() {
+  document.getElementById("flightGoal").textContent = campaignFirst
+    ? "Clear five stages in one run." : "Survive five waves and defeat the boss.";
+  document.getElementById("preparationBackButton").textContent = campaignFirst ? "← MAP" : "← HUB";
+  const active = dailyFlight?.shipId ?? selectedShip;
+  document.getElementById("preparationTitle").textContent = campaignFirst ? Campaign.chapters[(campaignFirst - 1) / 5].name.toUpperCase() : dailyFlight ? "DAILY FLIGHT" : "HANGAR";
+  document.getElementById("hangarMode").textContent = campaignFirst
+    ? `STAGES ${campaignFirst}–${campaignFirst + 4}  /  CHOOSE YOUR SHIP` : dailyFlight ? dailyFlight.date + "  /  UTC" : "CHOOSE YOUR SHIP";
+  document.getElementById("loadoutDeck").hidden = !!dailyFlight;
+  document.getElementById("preparationShop").hidden = !!dailyFlight;
+  document.getElementById("dailyRules").hidden = !dailyFlight;
+  const brief = document.getElementById("sectorBrief");
+  brief.hidden = !campaignFirst;
+  if (campaignFirst) {
+    const touch = globalThis.matchMedia?.("(pointer: coarse)")?.matches;
+    brief.textContent = `Dash into violet gates to warp. Cyan pads boost speed. ${touch ? "Tap a carried kit" : "Press R"} to place a turret, mine or healing beacon.`;
+  }
+  for (const id of Object.keys(Pilot.ships)) {
+    const button = document.getElementById("ship-" + id);
+    button.disabled = !!dailyFlight;
+    button.setAttribute("aria-pressed", String(id === active));
+    const preview = document.getElementById("preview-" + id).getContext?.("2d");
+    if (!preview?.rotate || !preview.scale) continue;
+    preview.clearRect(0, 0, 280, 160);
+    ArenaArt.player(preview, { x: 87, y: 19, width: 122, height: 122 }, -0.45,
+      dailyFlight ? Weapons.STARTER.id : preparationLoadout[0], true, id);
+  }
+}
 function renderPreparation() {
   const owned = ownedWeaponIds();
   if (!owned.includes(preparationLoadout[0])) preparationLoadout = [Weapons.STARTER.id];
@@ -1357,6 +1662,16 @@ function renderPreparation() {
   renderOptions(preparationSlotA, false); renderOptions(preparationSlotB, true);
   if (preparationSlotA) preparationSlotA.value = preparationLoadout[0];
   if (preparationSlotB) preparationSlotB.value = preparationLoadout[1] || "";
+  const intel = document.getElementById("slotIntel");
+  if (intel) {
+    const roles = preparationLoadout.map((id, slot) =>
+      `${slot ? "B" : "A"} · ${Weapons.WEAPON_REFERENCES[id].role}`);
+    const touch = globalThis.matchMedia?.("(pointer: coarse)")?.matches;
+    const tip = preparationLoadout[1] ? (touch ? "Tap Swap to switch in combat." : "Press Q to switch in combat.")
+      : hasFreeWeaponChoice() ? "Claim a free second weapon in the Shop."
+        : "Equip a second weapon in B to switch in combat.";
+    intel.textContent = `${roles.join("   /   ")} — ${tip}`;
+  }
   preparationEquipment = CanvaWarEquipment.normalizeSelection(preparationEquipment, ownedEquipmentIds());
   for (const [slot, select] of [["armor", preparationArmor], ["boots", preparationBoots], ["core", preparationCore]]) {
     if (!select) continue; select.textContent = "";
@@ -1367,6 +1682,7 @@ function renderPreparation() {
     select.value = preparationEquipment[slot];
   }
   if (preparationFeedback) preparationFeedback.textContent = "";
+  renderHangar();
 }
 
 function updatePreparationSlot(slot, weaponId) {
@@ -1375,11 +1691,17 @@ function updatePreparationSlot(slot, weaponId) {
   const next = [...preparationLoadout];
   if (slot === 0) next[0] = weaponId;
   else if (weaponId) next[1] = weaponId; else next.length = 1;
-  if (next[0] === next[1]) { if (preparationFeedback) preparationFeedback.textContent = "A Weapon can only occupy one slot."; renderPreparation(); return false; }
+  if (next[0] === next[1]) {
+    renderPreparation();
+    if (preparationFeedback) preparationFeedback.textContent =
+      `${Weapons.DEFINITIONS[weaponId].name} is already in slot ${slot ? "A" : "B"}. Pick a different weapon.`;
+    return false;
+  }
   preparationLoadout = next; renderPreparation(); return true;
 }
 
 function deployPreparation() {
+  if (dailyFlight) return startGameplay();
   const owned = ownedWeaponIds();
   if (!owned.includes(preparationLoadout[0]) || (preparationLoadout[1] && (!owned.includes(preparationLoadout[1]) || preparationLoadout[1] === preparationLoadout[0]))) return false;
   preparationEquipment = CanvaWarEquipment.normalizeSelection(preparationEquipment, ownedEquipmentIds());
@@ -1387,44 +1709,97 @@ function deployPreparation() {
 }
 
 function referenceButton(label, handler) { const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.addEventListener("click", handler); return button; }
+// Starter is always owned. Derive the free pick from known unlocks so old saves work too.
+function hasFreeWeaponChoice() {
+  return !isPlaytestMode && ownedWeaponIds().every(id => id === Weapons.STARTER.id || Weapons.DEFINITIONS[id].campaignStage);
+}
+
+function shopPrice(category) {
+  if (category === "equipment") return isPlaytestMode ? PLAYTEST_EQUIPMENT_PRICE : SHOP_EQUIPMENT_PRICE;
+  if (isPlaytestMode) return PLAYTEST_WEAPON_PRICE;
+  return hasFreeWeaponChoice() ? 0 : SHOP_WEAPON_PRICE;
+}
+
 function renderShop() {
-  const list = document.getElementById("shopWeaponList"), feedback = document.getElementById("shopFeedback"); if (!list) return;
-  list.textContent = ""; if (feedback) feedback.textContent = "";
-  for (const weapon of Weapons.WEAPON_LIST) {
-    const card = document.createElement("article"); card.className = "reference-card"; card.append(textElement("strong", "", weapon.name));
-    if (ownedWeaponIds().includes(weapon.id)) card.append(textElement("span", "", "OWNED"));
-    else if (!isPlaytestMode || !PLAYTEST_PURCHASABLE_WEAPON_IDS.includes(weapon.id)) card.append(textElement("span", "", "LOCKED"));
-    else { card.append(textElement("span", "", `${PLAYTEST_WEAPON_PRICE} POINTS`), referenceButton("BUY", () => buyPlaytestWeapon(weapon.id))); }
+  const list = document.getElementById("shopWeaponList");
+  if (!list) return;
+  list.textContent = "";
+  const feedback = document.getElementById("shopFeedback");
+  if (feedback) feedback.textContent = hasFreeWeaponChoice()
+    ? "Pick one free weapon to keep. You can equip it in slot B." : "";
+  function addItem(item, category, owned, description) {
+    const card = document.createElement("article");
+    card.className = "reference-card shop-item";
+    const copy = document.createElement("div");
+    copy.className = "shop-item-copy";
+    copy.append(textElement("strong", "", item.name), textElement("small", "", description));
+    card.append(copy);
+    if (owned) {
+      card.append(textElement("span", "shop-item-price", "OWNED"));
+    } else {
+      const price = shopPrice(category);
+      const button = referenceButton(price ? "BUY" : "CLAIM", () => buyShopItem(category, item.id, price));
+      button.setAttribute("aria-label", price ? `Buy ${item.name} for ${price} Points` : `Claim ${item.name} for free`);
+      card.append(textElement("span", "shop-item-price", price ? `${price} POINTS` : "FREE"), button);
+    }
     list.append(card);
+  }
+  const weapons = ownedWeaponIds(), equipment = ownedEquipmentIds();
+  for (const weapon of Weapons.WEAPON_LIST) {
+    if (weapon.campaignStage) continue;
+    addItem(weapon, "weapons", weapons.includes(weapon.id), Weapons.WEAPON_REFERENCES[weapon.id].role);
   }
   for (const item of Object.values(CanvaWarEquipment.EQUIPMENT)) {
-    const card = document.createElement("article"); card.className = "reference-card"; card.append(textElement("strong", "", item.name));
-    if (ownedEquipmentIds().includes(item.id)) card.append(textElement("span", "", "OWNED"));
-    else if (!isPlaytestMode) card.append(textElement("span", "", "LOCKED"));
-    else card.append(textElement("span", "", `${PLAYTEST_EQUIPMENT_PRICE} POINTS`), referenceButton("BUY", () => buyPlaytestEquipment(item.id)));
-    list.append(card);
+    if (item.campaignStage) continue;
+    addItem(item, "equipment", equipment.includes(item.id), `${item.slot.toUpperCase()} · ${item.identity}`);
   }
 }
-function buyPlaytestEquipment(id) {
+
+function buyShopItem(category, id, advertisedPrice) {
+  if (currentView !== APP_VIEWS.SHOP || !["weapons", "equipment"].includes(category)) return false;
+  const isWeapon = category === "weapons";
+  const item = isWeapon ? Weapons.DEFINITIONS[id] : CanvaWarEquipment.EQUIPMENT[id];
+  if (!item || item.campaignStage || item.id !== id || (isWeapon ? ownedWeaponIds() : ownedEquipmentIds()).includes(id)) return false;
+  const price = shopPrice(category);
+  // An old CLAIM button must never turn into a paid transaction after the first pick.
+  if (price !== advertisedPrice) return false;
   const feedback = document.getElementById("shopFeedback");
-  if (!isPlaytestMode || !CanvaWarEquipment.EQUIPMENT[id] || ownedEquipmentIds().includes(id)) return false;
-  if (saveData.progression.points < PLAYTEST_EQUIPMENT_PRICE) { if (feedback) feedback.textContent = "Not enough Points."; return false; }
-  saveData.progression.points -= PLAYTEST_EQUIPMENT_PRICE; saveData.unlocks.equipment.push(id); saveGame(); renderMetaView(APP_VIEWS.SHOP);
-  if (feedback) feedback.textContent = `${CanvaWarEquipment.EQUIPMENT[id].name} purchased.`; return true;
-}
-function buyPlaytestWeapon(weaponId) {
-  const feedback = document.getElementById("shopFeedback");
-  if (!isPlaytestMode || !PLAYTEST_PURCHASABLE_WEAPON_IDS.includes(weaponId) || ownedWeaponIds().includes(weaponId)) return false;
-  if (saveData.progression.points < PLAYTEST_WEAPON_PRICE) { if (feedback) feedback.textContent = "Not enough Points."; return false; }
-  saveData.progression.points -= PLAYTEST_WEAPON_PRICE; saveData.unlocks.weapons.push(weaponId); saveGame(); renderMetaView(APP_VIEWS.SHOP);
-  if (feedback) feedback.textContent = `${Weapons.DEFINITIONS[weaponId].name} purchased.`;
+  if (saveData.progression.points < price) {
+    if (feedback) {
+      feedback.textContent = `Earn ${price - saveData.progression.points} more Points to buy ${item.name}.`;
+      feedback.scrollIntoView?.({ block: "nearest" });
+    }
+    return false;
+  }
+  saveData.progression.points -= price;
+  saveData.unlocks[category].push(id);
+  saveGame();
+  renderMetaView(APP_VIEWS.SHOP);
+  if (feedback && isWeapon && price === 0) {
+    feedback.textContent = `${item.name} claimed. `;
+    const equip = referenceButton("EQUIP IN B", () => {
+      if (currentView !== APP_VIEWS.SHOP || !ownedWeaponIds().includes(id)) return;
+      showView(APP_VIEWS.PREPARATION);
+      if (updatePreparationSlot(1, id)) document.getElementById("deployButton")?.focus?.();
+    });
+    feedback.append(equip);
+    equip.focus();
+  } else if (feedback) {
+    feedback.textContent = `${item.name} purchased. Equip it in Loadout.`;
+    feedback.scrollIntoView?.({ block: "nearest" });
+  }
   return true;
 }
 function renderArmory() {
   const list = document.getElementById("armoryWeaponList"), detail = document.getElementById("armoryDetail"); if (!list || !detail) return;
   list.textContent = ""; detail.textContent = "Select an owned Weapon.";
   for (const weapon of Weapons.WEAPON_LIST) {
-    if (!ownedWeaponIds().includes(weapon.id)) { list.append(referenceButton("???", () => {})); continue; }
+    if (!ownedWeaponIds().includes(weapon.id)) {
+      const locked = referenceButton(weapon.campaignStage ? "STAGE " + weapon.campaignStage : "???", () => {});
+      locked.disabled = true;
+      list.append(locked);
+      continue;
+    }
     list.append(referenceButton(weapon.name, () => renderWeaponDetail(weapon)));
   }
 }
@@ -1556,11 +1931,47 @@ function renderWeaponDetail(weapon) {
   });
   appendReferenceSection(detail, "COMBOS", ...comboContent);
 }
+function renderFieldGuide() {
+  const list = document.getElementById("kitGuide");
+  list.replaceChildren();
+  for (const [kind, description] of [
+    ["turret", "Fires at nearby enemies in sight for 9s. Place it beside a choke point."],
+    ["beacon", "Stay inside its ring to repair 1 HP every 1.25s for 7s."],
+    ["mine", "Arms after 0.35s. Lure enemies close for an 8 damage blast."],
+    ["magnet", "Pulls loose energy and repair drops to your ship."],
+    ["haste", "Move and shoot 25% faster for 6s."],
+    ["barrier", "Stores a shield that blocks the next hit."],
+    ["gate", "Dash into a violet gate to warp. A blocked exit cancels the jump."],
+    ["boost", "Cross the cyan pad for 35% more speed for 2.5s."]
+  ]) {
+    const card = document.createElement("article");
+    const icon = document.createElement("canvas");
+    icon.width = icon.height = 80;
+    icon.setAttribute("aria-hidden", "true");
+    const ctx = icon.getContext?.("2d");
+    if (ctx?.rotate) {
+      const item = { x: 40, y: 40, kind, life: 10 };
+      if (kind === "gate" || kind === "boost") FieldArt.pad(ctx, item, 0);
+      else {
+        ctx.scale(1.6, 1.6);
+        FieldKitArt.draw(ctx, { drops: [{ ...item, x: 25, y: 25 }] }, 0);
+      }
+    }
+    card.append(icon, textElement("strong", "", kind.toUpperCase()), textElement("p", "", description));
+    list.append(card);
+  }
+}
+
 function renderEquipment() {
   const list = document.getElementById("equipmentList"), detail = document.getElementById("equipmentDetail"); if (!list || !detail) return;
   list.textContent = ""; detail.textContent = "Select owned Equipment.";
   for (const item of Object.values(CanvaWarEquipment.EQUIPMENT)) {
-    if (!ownedEquipmentIds().includes(item.id)) { list.append(referenceButton("???", () => {})); continue; }
+    if (!ownedEquipmentIds().includes(item.id)) {
+      const locked = referenceButton(item.campaignStage ? "STAGE " + item.campaignStage : "???", () => {});
+      locked.disabled = true;
+      list.append(locked);
+      continue;
+    }
     list.append(referenceButton(item.name, () => { detail.textContent = ""; detail.append(textElement("h2", "", item.name), textElement("p", "reference-eyebrow", item.slot.toUpperCase()), textElement("p", "", item.identity), referenceList([`TRIGGER: ${item.trigger}`, `BEHAVIOR: ${item.behavior}`, `CONSUMES / RESETS: ${item.reset}`, `PRACTICAL USE: ${item.practicalUse}`])); }));
   }
 }
@@ -1572,26 +1983,58 @@ function renderCombos() {
   }));
 }
 
-playButton.addEventListener("click", () => showView(APP_VIEWS.PREPARATION));
+campaignButton.addEventListener("click", () => {
+  if (currentView !== APP_VIEWS.HUB || !recordsEnabled) return;
+  audioManager.unlock();
+  showView(APP_VIEWS.CAMPAIGN);
+});
+playButton.addEventListener("click", () => {
+  audioManager.unlock();
+  dailyFlight = null;
+  showView(APP_VIEWS.PREPARATION);
+});
+document.getElementById("dailyButton").addEventListener("click", () => {
+  if (!recordsEnabled || currentView !== APP_VIEWS.HUB) return;
+  audioManager.unlock();
+  dailyFlight = todayFlight();
+  showView(APP_VIEWS.PREPARATION);
+});
+for (const id of Object.keys(Pilot.ships)) {
+  document.getElementById("ship-" + id).addEventListener("click", () => {
+    if (dailyFlight || currentView !== APP_VIEWS.PREPARATION) return;
+    selectedShip = id;
+    audioManager.play("weaponSwitch");
+    renderHangar();
+  });
+}
+renderFlightLog();
 function renderAudioSetting() {
   const settings = audioManager.getSettings();
   const muted = settings.masterMuted;
-  audioMuteButton.textContent = muted ? "SFX OFF" : "SFX";
+  audioMuteButton.textContent = muted ? "MUTED" : "MUTE ALL";
   audioMuteButton.setAttribute("aria-pressed", String(muted));
   masterVolume.value = String(settings.masterVolume);
   sfxVolume.value = String(settings.sfxVolume);
+  document.getElementById("musicVolume").value = String(settings.musicVolume);
+  document.getElementById("hubAudio").setAttribute("aria-pressed", String(muted));
 }
-audioMuteButton.addEventListener("click", () => {
+function toggleAudio() {
   audioManager.unlock();
   const settings = audioManager.getSettings();
   audioManager.setSettings({ masterMuted: !settings.masterMuted });
   renderAudioSetting();
-});
+}
+audioMuteButton.addEventListener("click", toggleAudio);
+document.getElementById("hubAudio").addEventListener("click", toggleAudio);
+document.getElementById("musicVolume").addEventListener("input", event =>
+  audioManager.setSettings({ musicVolume: event.target.value }));
 masterVolume.addEventListener("input", () => audioManager.setSettings({ masterVolume: masterVolume.value }));
 sfxVolume.addEventListener("input", () => audioManager.setSettings({ sfxVolume: sfxVolume.value }));
 renderAudioSetting();
 renderMetaView(APP_VIEWS.HUB);
 document.getElementById("shopButton").addEventListener("click", () => showView(APP_VIEWS.SHOP));
+document.getElementById("preparationShop")?.addEventListener("click", () => showView(APP_VIEWS.SHOP));
+document.getElementById("shopPrepare")?.addEventListener("click", () => showView(APP_VIEWS.PREPARATION));
 document.getElementById("armoryButton").addEventListener("click", () => showView(APP_VIEWS.ARMORY));
 document.getElementById("equipmentButton").addEventListener("click", () => showView(APP_VIEWS.EQUIPMENT));
 document.getElementById("archiveButton").addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
@@ -1603,7 +2046,7 @@ document.getElementById("combosButton").addEventListener("click", () => {
 document.getElementById("shopBackButton").addEventListener("click", requestHub);
 document.getElementById("armoryBackButton").addEventListener("click", requestHub);
 document.getElementById("equipmentBackButton").addEventListener("click", requestHub);
-document.getElementById("preparationBackButton").addEventListener("click", requestHub);
+document.getElementById("preparationBackButton").addEventListener("click", () => campaignFirst ? showView(APP_VIEWS.CAMPAIGN) : requestHub());
 document.getElementById("archiveBackButton").addEventListener("click", requestHub);
 document.getElementById("combosBackButton").addEventListener("click", () => showView(APP_VIEWS.ARCHIVE));
 document.getElementById("deployablesBackButton").addEventListener("click", requestHub);
@@ -1682,6 +2125,7 @@ function resizeCanvasDisplay() {
 }
 
 function updateAim(event) {
+  if (event.pointerType === "touch") return;
   const rect = canvas.getBoundingClientRect();
   const point = GameLayout.clientToCanvasPoint(
     event.clientX,
@@ -1789,18 +2233,28 @@ function fireArcBlade(weaponSnapshot, aimAngle, attackId) {
   weaponRuntime.arcAttackCount++;
   const sweep = RunBuild.getArcBladeSweep(buildState, weaponRuntime.arcAttackCount);
   const halfAngle = sweep.halfAngleDegrees * Math.PI / 180;
-  const targets = [...enemies.slice().filter(isCurrentEncounterEnemy),
-    ...(runPhase === RUN_PHASES.BOSS_ACTIVE && boss ? [boss] : [])].filter(target => {
+  const inSweep = target => {
     const dx = target.x + target.width / 2 - centerX, dy = target.y + target.height / 2 - centerY;
     const distance = Math.hypot(dx, dy);
     const difference = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - aimAngle),
       Math.cos(Math.atan2(dy, dx) - aimAngle)));
-    return distance <= weaponSnapshot.sweepRange + Math.hypot(target.width, target.height) / 2 && difference <= halfAngle;
+    return distance <= weaponSnapshot.sweepRange + Math.hypot(target.width, target.height) / 2 &&
+      difference <= halfAngle;
+  };
+  if (isRelayMarshalActive()) syncRelayMarshalTarget();
+  const targets = [...enemies.slice().filter(isCurrentEncounterEnemy),
+    ...(runPhase === RUN_PHASES.BOSS_ACTIVE && boss ? [boss] : [])].filter(target => {
+    return inSweep(target) || (target === boss && isRelayMarshalActive() &&
+      bossRuntime.relay.hp > 0 && inSweep(bossRuntime.relay));
   });
   let hitCount = 0;
   for (const target of targets) {
-    const result = target === boss
-      ? damageBoss(target, weaponSnapshot.damage, { weaponId: weaponSnapshot.id, hitKind: "arc" })
+    const hitTarget = target === boss && isRelayMarshalActive() &&
+      bossRuntime.relay.hp > 0 && inSweep(bossRuntime.relay) ? bossRuntime.relay : target;
+    const result = hitTarget === bossRuntime?.relay
+      ? damageRelayMarshalRelay(weaponSnapshot.damage, { weaponId: weaponSnapshot.id, hitKind: "arc" })
+      : hitTarget === boss
+      ? damageBoss(hitTarget, weaponSnapshot.damage, { weaponId: weaponSnapshot.id, hitKind: "arc" })
       : damageRegularEnemy(target, weaponSnapshot.damage,
         { weaponId: weaponSnapshot.id, hitKind: "arc" });
     hitCount++;
@@ -1812,14 +2266,60 @@ function fireArcBlade(weaponSnapshot, aimAngle, attackId) {
   audioManager.play("arcBladeSweep", { world: true, pan: worldAudioPan(player), concurrency: 2 });
 }
 
-function fireWeaponAttack() {
+function combatFlash(body, kind) {
+  ArenaArt.hit(body.x + body.width / 2, body.y + body.height / 2, kind);
+}
+
+function aimAngle() {
+  if (assistedAngle !== null && !weaponRuntime.attackHeld && (pilot.auto || touchControls?.held)) {
+    return assistedAngle;
+  }
+  return Math.atan2(mouse.y - player.y - player.height / 2, mouse.x - player.x - player.width / 2);
+}
+
+// Only acquire on a fresh attack. Manual fire always takes priority.
+function acquireTarget() {
+  const viewport = cameraViewportRect();
+  const x = player.x + player.width / 2, y = player.y + player.height / 2;
+  const size = weapon.bulletSize || 2;
+  const probe = { x: x - size / 2, y: y - size / 2, width: size, height: size };
+  let nearest = Infinity, angle = null;
+  function consider(body) {
+    if (!body || body.hp <= 0) return;
+    const tx = body.x + body.width / 2, ty = body.y + body.height / 2;
+    if (tx < viewport.x || tx > viewport.x + viewport.width ||
+        ty < viewport.y || ty > viewport.y + viewport.height) return;
+    const distance = Math.hypot(tx - x, ty - y);
+    const reach = weapon.sweepRange ?? weapon.maxRange;
+    if (Number.isFinite(reach) && distance > reach + Math.hypot(body.width, body.height) / 2) return;
+    if (distance >= nearest || !Battlefields.hasLineOfTravel(probe,
+        { x: tx - size / 2, y: ty - size / 2 }, battlefieldRuntime)) return;
+    nearest = distance;
+    angle = Math.atan2(ty - y, tx - x);
+  }
+  if (runPhase === RUN_PHASES.BOSS_ACTIVE) {
+    consider(bossRuntime?.relay);
+    consider(boss);
+  } else {
+    for (const enemy of enemies) if (isCurrentEncounterEnemy(enemy)) consider(enemy);
+  }
+  return angle;
+}
+
+function fireWeaponAttack(overrideAngle) {
   if (!canAttack() || weaponRuntime.timeUntilNextShot > 1e-9 || weaponRuntime.burstShotsRemaining > 0) return false;
   const playerCenterX = player.x + player.width / 2;
   const playerCenterY = player.y + player.height / 2;
-  const aimAngle = Math.atan2(mouse.y - playerCenterY, mouse.x - playerCenterX);
-  const weaponSnapshot = { ...weapon };
+  const aimAngle = overrideAngle ?? Math.atan2(mouse.y - playerCenterY, mouse.x - playerCenterX);
+  const weaponSnapshot = weapon.campaignEffects
+    ? RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weapon.id], buildState) : { ...weapon };
   const attackId = nextWeaponAttackId++;
-  triggerEquipmentAttackEffects(CanvaWarEquipment.onAttack(equipmentRuntime, activeWeaponSlotIndex), aimAngle, attackId);
+  const equipmentEffects = CanvaWarEquipment.onAttack(equipmentRuntime, activeWeaponSlotIndex);
+  // Consume once per committed attack. Delayed shots inherit this snapshot and
+  // cannot spend another charge or multiply independent equipment effects.
+  const boost = equipmentEffects.find(effect => effect.kind === "campaign-attack-boost");
+  if (boost) weaponSnapshot.damage *= boost.damageMultiplier;
+  triggerEquipmentAttackEffects(equipmentEffects, aimAngle, attackId);
   const scatterProfile = weaponSnapshot.id === "scatter" ? weaponSnapshot.scatterEffects : null;
   const isCrossfireAttack = Boolean(scatterProfile?.saturationVolley && scatterProfile.crossfireActive &&
     weaponRuntime.crossfireReady);
@@ -1880,7 +2380,9 @@ function fireWeaponAttack() {
     weaponRuntime.burstAttackId = attackId;
     weaponRuntime.burstNextShotIndex = 2;
   } else {
-    if (weaponSnapshot.id === "scatter") {
+    if (weaponSnapshot.campaignEffects) {
+      CampaignProjectiles.fire(weaponSnapshot, aimAngle, attackId, createProjectile);
+    } else if (weaponSnapshot.id === "scatter") {
       fireProjectileSet(weaponSnapshot, aimAngle, attackId, {
         scatterAttackContext, scatterFan: "normal"
       });
@@ -1894,12 +2396,40 @@ function fireWeaponAttack() {
     } else {
       fireProjectileSet(weaponSnapshot, aimAngle, attackId);
     }
-    const cue = weaponSnapshot.id === "scatter" ? "scatterFire" :
-      weaponSnapshot.id === "piercer" ? "piercerFire" :
-      weaponSnapshot.id === "launcher" ? "launcherFire" : "playerFire";
+    const cue = ["scatter", "flak"].includes(weaponSnapshot.id) ? "scatterFire" :
+      ["piercer", "needle", "prism"].includes(weaponSnapshot.id) ? "piercerFire" :
+      ["launcher", "comet-cannon"].includes(weaponSnapshot.id) ? "launcherFire" : "playerFire";
     audioManager.play(cue, { concurrency: 2, retrigger: 0.025 });
   }
-  weaponRuntime.timeUntilNextShot = 1 / weapon.fireRate;
+  weaponRuntime.timeUntilNextShot = 1 / activeFireRate();
+  return true;
+}
+
+function activeFireRate() {
+  const overdrive = pilot.shipId === "comet" && pilot.powerTime > 0 ? 2 : 1;
+  return Math.min(Weapons.MAX_FIRE_RATE, weapon.fireRate * overdrive *
+    (campaignRun ? FieldKit.multiplier(campaignRun.kit) : 1));
+}
+
+function starburst(offset) {
+  const plasma = { id: "nova", bulletSize: 9, bulletSpeed: 460, damage: 3, pierce: 2, maxRange: 340 };
+  const attackId = nextWeaponAttackId++;
+  observeTelemetry("recordAttack");
+  observeTelemetry("recordWeaponAttack", () => ({ weaponId: plasma.id, attackKind: "skill" }));
+  for (let i = 0; i < 18; i++) {
+    const angle = (i + offset) * Math.PI / 9;
+    createProjectile({ x: Math.cos(angle), y: Math.sin(angle) }, plasma, attackId);
+  }
+  audioManager.play("nova");
+}
+
+function activatePower() {
+  if (!canAttack() || !Pilot.activate(pilot, player)) return false;
+  CanvaWarEquipment.onSkill(equipmentRuntime);
+  if (pilot.shipId === "nova") starburst(0);
+  else audioManager.play(pilot.shipId === "aegis" ? "repair" : "overdrive");
+  announceEquipment(Pilot.ships[pilot.shipId].power.toUpperCase(), "power");
+  updatePilotHud();
   return true;
 }
 
@@ -2025,6 +2555,7 @@ function triggerEquipmentAttackEffects(effects, aimAngle, attackId) {
 }
 
 function beginAttack(event) {
+  if (event.pointerType === "touch") return;
   if ((event.button ?? 0) !== 0) return;
   updateAim(event);
   event.preventDefault?.();
@@ -2040,6 +2571,7 @@ function beginAttack(event) {
 }
 
 function endAttack(event) {
+  if (event?.pointerType === "touch") return;
   if (event && (event.button ?? 0) !== 0) return;
   weaponRuntime.attackHeld = false;
 }
@@ -2076,6 +2608,11 @@ function updateWeaponRuntime(deltaTime) {
   // A frame may produce at most one held attack. fireWeaponAttack owns the fresh
   // cooldown so a long frame cannot burst-catch up or immediately fire again.
   if (weaponRuntime.attackHeld) fireWeaponAttack();
+  else if ((pilot.auto || touchControls?.held) && canAttack() &&
+      weaponRuntime.timeUntilNextShot <= 1e-9 && !weaponRuntime.burstShotsRemaining) {
+    assistedAngle = acquireTarget();
+    if (assistedAngle !== null) fireWeaponAttack(assistedAngle);
+  }
   for (let index = weaponEffects.length - 1; index >= 0; index--) {
     weaponEffects[index].elapsed += dt;
     if (weaponEffects[index].elapsed >= weaponEffects[index].duration) weaponEffects.splice(index, 1);
@@ -2087,10 +2624,54 @@ canvas.addEventListener("pointermove", updateAim);
 canvas.addEventListener("mousemove", updateAim);
 canvas.addEventListener("pointerdown", beginAttack);
 canvas.addEventListener("mousedown", beginAttack);
-canvas.addEventListener("lostpointercapture", () => { weaponRuntime.attackHeld = false; });
+function cancelPointerAttack(event) {
+  if (event?.pointerType !== "touch") weaponRuntime.attackHeld = false;
+}
+canvas.addEventListener("lostpointercapture", cancelPointerAttack);
 document.addEventListener("pointerup", endAttack);
 document.addEventListener("mouseup", endAttack);
-document.addEventListener("pointercancel", () => { weaponRuntime.attackHeld = false; });
+document.addEventListener("pointercancel", cancelPointerAttack);
+let musicMode;
+function syncMusic() {
+  const mode = document.hidden ? "off" : currentView !== APP_VIEWS.GAME ? "menu"
+    : !canAttack() ? "pause" : runPhase === RUN_PHASES.BOSS_ACTIVE ? "boss" : "combat";
+  if (mode !== musicMode) {
+    musicMode = mode;
+    audioManager.setMusic(mode);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && canAttack()) openPause();
+  if (!document.hidden && currentView === APP_VIEWS.HUB) renderFlightLog();
+  syncMusic();
+});
+
+function dash() {
+  if (!canAttack()) return false;
+  const dx = Number(keys.d) - Number(keys.a) + steering.x;
+  const dy = Number(keys.s) - Number(keys.w) + steering.y;
+  const aimed = !dx && !dy;
+  if (!Pilot.dash(pilot, aimed ? Math.cos(aimAngle()) : dx, aimed ? Math.sin(aimAngle()) : dy)) return false;
+  pilot.cooldown = CanvaWarEquipment.onDash(equipmentRuntime, pilot.cooldown);
+  combatFlash(player, "dash");
+  audioManager.play("dash");
+  return true;
+}
+function toggleAssist() {
+  if (!canAttack()) return;
+  pilot.auto = !pilot.auto;
+  assistedAngle = null;
+  updatePilotHud();
+}
+touchControls = TouchControls.bind(canvas, {
+  active: canAttack, move(x, y) { steering.x = x; steering.y = y; },
+  dash, swap: switchActiveWeapon, power: activatePower, pause: openPause, deploy: deployKit
+});
+document.getElementById("deployKit").addEventListener("click", deployKit);
+document.getElementById("assistButton").addEventListener("click", toggleAssist);
+document.getElementById("powerButton").addEventListener("click", activatePower);
+document.getElementById("rerollButton").addEventListener("click", rerollRewards);
+document.getElementById("pauseButton").addEventListener("click", openPause);
 globalThis.addEventListener?.("blur", () => clearInput());
 globalThis.addEventListener?.("resize", resizeCanvasDisplay);
 if (typeof ResizeObserver === "function" && arenaRegion) {
@@ -2141,7 +2722,9 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
-  if ([RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) {
+  // A wave-ending kill can also level up. The pending introduction waits
+  // for the visible upgrade modal in update(), so input must do the same.
+  if (!isChoosingUpgrade && [RUN_PHASES.INTRODUCTION_PENDING, RUN_PHASES.INTRODUCTION_ACTIVE].includes(runPhase)) {
     if (runPhase === RUN_PHASES.INTRODUCTION_ACTIVE && !event.repeat &&
         ["enter", " ", "spacebar"].includes(key)) {
       event.preventDefault?.();
@@ -2152,7 +2735,8 @@ document.addEventListener("keydown", (event) => {
 
   if (isChoosingUpgrade) {
     if (!event.repeat) {
-      chooseUpgrade(key);
+      if (key === "r") rerollRewards();
+      else chooseUpgrade(key);
     }
     return;
   }
@@ -2169,6 +2753,21 @@ document.addEventListener("keydown", (event) => {
     return;
   }
 
+  if (key === "r" && !event.repeat && campaignRun) {
+    event.preventDefault?.();
+    deployKit();
+    return;
+  }
+  if (key === "e" && !event.repeat) {
+    event.preventDefault?.();
+    activatePower();
+    return;
+  }
+  if (key === " " || key === "f") {
+    event.preventDefault?.();
+    if (!event.repeat) key === " " ? dash() : toggleAssist();
+    return;
+  }
   if (key === "q" && !event.repeat) {
     event.preventDefault?.();
     switchActiveWeapon();
@@ -2189,6 +2788,12 @@ document.addEventListener("keyup", (event) => {
 });
 
 function resetGame() {
+  campaignRun = campaignFirst ? Campaign.createAttempt(createBattlefieldSeed(), campaignFirst, standardStages[0]) : null;
+  activeStages = campaignRun?.stages ?? standardStages;
+  if (campaignRun) campaignRun.kit = FieldKit.create();
+  pilot = Pilot.create(dailyFlight?.shipId ?? selectedShip);
+  assistedAngle = null;
+  ArenaArt.clear();
   playtestSurvivabilityEnabled = false;
   playtestSurvivabilityUsed = false;
   if (playtestSurvivabilityButton) {
@@ -2196,12 +2801,12 @@ function resetGame() {
     playtestSurvivabilityButton.setAttribute("aria-pressed", "false");
   }
   clearPendingLauncherEffects();
-  configureWeaponLoadout(preparationLoadout);
-  equipmentRuntime = CanvaWarEquipment.createRuntime(preparationEquipment);
+  configureWeaponLoadout(dailyFlight ? [Weapons.STARTER.id] : preparationLoadout);
+  equipmentRuntime = CanvaWarEquipment.createRuntime(dailyFlight ? {} : preparationEquipment);
   equipmentFeedback = { text: "", kind: "", remaining: 0 };
   relaySlotPulseTimer = 0;
   battlefieldRuntime = null;
-  initializeBattlefield(activeStages[0], true);
+  initializeBattlefield(activeStages[0], true, campaignRun?.seed ?? dailyFlight?.seed ?? null);
   initializeAttemptRosterPlan();
   player.speed = playerStats.speed;
   player.maxHp = playerStats.maxHp;
@@ -2242,6 +2847,7 @@ function resetGame() {
   comboNotificationTimer = 0;
   victoryPresentationTimer = 0;
   currentUpgradeChoices = [];
+  rerollAvailable = true;
   upgradeOverlay.hidden = true;
   upgradeChoices.textContent = "";
   if (buildDetailOverlay) buildDetailOverlay.hidden = true;
@@ -2360,6 +2966,11 @@ function updateContinuousEncounter(deltaTime) {
   if (phaseBefore !== encounterController.phase) observeTelemetry("recordEncounterPhase", () => ({
     from: phaseBefore, to: encounterController.phase, settlingDuration: encounterController.settlingDuration,
     nRef: encounterController.nRef, target: encounterController.target,
+    comingBudgetArea: encounterController.comingBudgetArea,
+    comingCommittedArea: encounterController.comingCommittedArea,
+    comingRemainingArea: encounterController.comingRemainingArea,
+    comingClosedUnusedArea: encounterController.comingClosedUnusedArea,
+    comingClosureReason: encounterController.comingClosureReason,
     waveProgressReadinessStableTime: encounterController.waveProgressReadinessStableTime,
     waveProgressReadinessBlockedReason: encounterController.waveProgressReadinessBlockedReason }));
   const mayRefill = encounterController.phase === ContinuousEncounter.PHASES.WAVE_COMING ||
@@ -2397,7 +3008,7 @@ function updateContinuousEncounter(deltaTime) {
 }
 
 function updateVictoryPresentation(deltaTime) {
-  if (currentView !== APP_VIEWS.RESULTS || resultsReplay ||
+  if (currentView !== APP_VIEWS.RESULTS || resultsReplay || campaignFirst ||
       lastRunSummary?.endReason !== RUN_END_REASONS.VICTORY) return false;
   victoryPresentationTimer += Math.max(0, Number.isFinite(deltaTime) ? deltaTime : 0);
   renderResultsCountdown();
@@ -2438,7 +3049,7 @@ function update(deltaTime) {
     return;
   }
   if (runPhase === RUN_PHASES.STAGE_REWARD) {
-    if (isStageRewardPlaytest && hasNextStage()) {
+    if ((isStageRewardPlaytest || campaignRun) && hasNextStage()) {
       if (!stageRewardSelection) {
         handleStageReward(stageRuntime);
         openStageRewardSelection();
@@ -2477,8 +3088,11 @@ function update(deltaTime) {
   if (runPhase === RUN_PHASES.INTRODUCTION_ACTIVE) {
     return;
   }
-  let directionX = 0;
-  let directionY = 0;
+  const boost = Pilot.tick(pilot, canAttack() ? deltaTime : 0, runPhase === RUN_PHASES.BOSS_ACTIVE);
+  if (boost.echo) starburst(0.5);
+  if (boost.ready) audioManager.play("dashReady");
+  let directionX = steering.x;
+  let directionY = steering.y;
 
   if (keys.w) directionY -= 1;
   if (keys.s) directionY += 1;
@@ -2489,19 +3103,57 @@ function update(deltaTime) {
 
   const playerStartX = player.x;
   const playerStartY = player.y;
-  if (directionLength > 0) {
+  if (boost.distance) {
+    const moved = Battlefields.traceMovement(player, pilot.dx * boost.distance,
+      pilot.dy * boost.distance, battlefieldRuntime);
+    player.x = moved.x;
+    player.y = moved.y;
+  }
+  if (directionLength > 0 && deltaTime > boost.step) {
     directionX /= directionLength;
     directionY /= directionLength;
-    const movementX = directionX * player.speed * deltaTime;
-    const movementY = directionY * player.speed * deltaTime;
+    const distance = movementSpeed() * (deltaTime - boost.step);
+    const movementX = directionX * distance;
+    const movementY = directionY * distance;
 
     movePlayerAxis(movementX, "x");
     movePlayerAxis(movementY, "y");
   }
-  playerVelocity.x = deltaTime > 0 ? (player.x - playerStartX) / deltaTime : 0;
-  playerVelocity.y = deltaTime > 0 ? (player.y - playerStartY) / deltaTime : 0;
+  // Warp is a discontinuity, never travel credit or an enemy aim velocity.
+  const walkX = player.x - playerStartX, walkY = player.y - playerStartY;
+  let warped = false;
+  if (campaignRun && canAttack()) {
+    stageRuntime.boostTime = Math.max(0, stageRuntime.boostTime - deltaTime);
+    const effect = SectorLayout.traverse(stageRuntime.pads, deltaTime, player, boost.distance > 0,
+      battlefieldRuntime, Battlefields, boss ? [boss] : enemies);
+    if (effect) {
+      warped = effect === "gate";
+      if (warped) {
+        pilot.dashTime = 0;
+        pilot.recovery = Math.max(pilot.recovery, 0.45);
+      } else stageRuntime.boostTime = 2.5;
+      announceEquipment(warped ? "WARP" : "SPEED +35%", "phase");
+      audioManager.play("dash");
+    }
+  }
+  ArenaArt.tick(deltaTime, player, pilot);
+  if (canAttack() && pilot.drops.length) {
+    for (const kind of Pilot.collect(pilot, player)) {
+      player.hp += CanvaWarEquipment.onPickup(equipmentRuntime, player.hp, player.maxHp);
+      const heal = kind === "repair";
+      announceEquipment(heal ? "+1 HP" : "+20 ENERGY", "pickup");
+      audioManager.play(heal ? "repair" : "pickup");
+      combatFlash(player, "shield");
+    }
+  }
+  playerVelocity.x = !warped && deltaTime > 0 ? walkX / deltaTime : 0;
+  playerVelocity.y = !warped && deltaTime > 0 ? walkY / deltaTime : 0;
   const equipmentEvents = CanvaWarEquipment.update(equipmentRuntime, deltaTime,
-    Math.hypot(player.x - playerStartX, player.y - playerStartY));
+    Math.hypot(walkX, walkY));
+  for (const event of CanvaWarEquipment.drainCampaignFeedback(equipmentRuntime)) {
+    announceEquipment(CanvaWarEquipment.EQUIPMENT[event.itemId].name.toUpperCase() +
+      (event.phase === "ready" ? " READY" : ""), "phase");
+  }
   for (const event of equipmentEvents) {
     if (event.kind === "phase-armed") {
       announceEquipment("PHASE READY", "phase"); recordEquipmentEvent("phaseArmed");
@@ -2544,12 +3196,26 @@ function update(deltaTime) {
     observeCombatFrame(deltaTime);
     bossRuntime.elapsedTime += deltaTime;
     updateBoss(deltaTime);
+    if (!isGameOver && boss && bossRuntime.campaign) {
+      CampaignBoss.update(bossRuntime.campaign, deltaTime, {
+        boss, player, viewport: cameraViewportRect(), moveProjectile: moveEnemyProjectile,
+        damage: amount => takeDamage(amount, "boss"), play: cue => audioManager.play(cue),
+        busy: [BOSS_PHASES.TELEGRAPH, BOSS_PHASES.CHARGE, RELAY_MARSHAL_PHASES.GROUND_WARNING,
+          RELAY_MARSHAL_PHASES.BURST].includes(bossRuntime.phase),
+        canStep(dx, dy) {
+          const trace = Battlefields.traceMovement(player, dx, dy, battlefieldRuntime);
+          return !trace.collision && !trace.reachedBoundary;
+        }
+      });
+    }
+    if (isGameOver) return;
     updateBossDamageCooldown(deltaTime);
     handleBossPlayerCollision();
     if (isGameOver) return;
   } else return;
+  if (campaignRun && updateFieldKit(deltaTime)) return;
   updateWeaponRuntime(deltaTime);
-  updateBullets(deltaTime);
+  if (updateBullets(deltaTime) && runPhase !== RUN_PHASES.BOSS_ACTIVE) return;
   if (runPhase === RUN_PHASES.WAVE_ACTIVE) {
     handleBulletEnemyCollisions();
     if (isChoosingUpgrade || isGameOver) return;
@@ -2560,9 +3226,94 @@ function update(deltaTime) {
   }
 }
 
+function movementSpeed() {
+  const field = campaignRun ? FieldKit.multiplier(campaignRun.kit) * (stageRuntime?.boostTime > 0 ? 1.35 : 1) : 1;
+  return player.speed * CanvaWarEquipment.getMoveSpeedMultiplier(equipmentRuntime) * field;
+}
+
+function deployKit() {
+  if (!campaignRun || !canAttack() || !campaignRun.kit.slot) return false;
+  const item = campaignRun.kit.slot;
+  if (!FieldKit.place(campaignRun.kit, player)) return false;
+  announceEquipment(item.toUpperCase() + " DEPLOYED", "pickup");
+  audioManager.play("weaponSwitch");
+  updatePilotHud();
+  return true;
+}
+
+function updateFieldKit(dt) {
+  const kit = campaignRun.kit;
+  if (!kit.drops.length && !kit.devices.length && !kit.pendingBlast.length && kit.hasteTime <= 0) return false;
+  return FieldKit.update(kit, dt, {
+    player, pilot, boss, enemies: enemies.filter(isCurrentEncounterEnemy),
+    blast({ x, y, radius }) {
+      weaponEffects.push({ kind: "explosion", effectKind: "cluster", x, y, radius, elapsed: 0, duration: .22 });
+      audioManager.play("enemyKill");
+    },
+    clearLine(from, to) {
+      const ray = { x: from.x - 1, y: from.y - 1, width: 2, height: 2 };
+      return !moveEnemyProjectile(ray, to.x - from.x, to.y - from.y).blocked;
+    },
+    hit(target, amount, source) {
+      const origin = { weaponId: source, hitKind: "device" };
+      const result = target === boss ? damageBoss(target, amount, origin)
+        : damageRegularEnemy(target, amount, origin);
+      if (boss && boss.hp <= 0) {
+        completeBossEncounter();
+        return true;
+      }
+      return result.waveCompleted || isChoosingUpgrade || isGameOver;
+    },
+    announce(name) {
+      pilot.collected++;
+      player.hp += CanvaWarEquipment.onPickup(equipmentRuntime, player.hp, player.maxHp);
+      announceEquipment(name.toUpperCase(), "pickup");
+      audioManager.play("pickup");
+    }
+  });
+}
+
+function campaignProjectileWorld() {
+  const body = runPhase === RUN_PHASES.BOSS_ACTIVE ? boss : null;
+  const relay = body && isRelayMarshalActive() ? syncRelayMarshalTarget() : null;
+  return {
+    bounds: battlefieldRuntime.definition.bounds,
+    obstacles: Battlefields.blockingProjectileObstacles(battlefieldRuntime),
+    targets: body ? (relay ? [relay, body] : [body]) : enemies.filter(isCurrentEncounterEnemy).reverse(),
+    boss: body, relay,
+    remove: removeProjectile,
+    spawn(shot) {
+      bullets.push(shot);
+      if (shot.delay !== undefined) return;
+      observeTelemetry("recordShot");
+      observeTelemetry("recordWeaponProjectile", () => ({ weaponId: shot.weaponId }));
+    },
+    pierce(shot) {
+      observeTelemetry("recordWeaponPierce", () => ({ weaponId: shot.weaponId }));
+    },
+    flash(x, y, radius) {
+      weaponEffects.push({ kind: "explosion", effectKind: "cluster", x, y, radius, elapsed: 0, duration: .17 });
+    },
+    hit(target, amount, shot) {
+      const source = { weaponId: shot.weaponId,
+        hitKind: shot.campaignPart === "main" ? "projectile" : shot.campaignPart };
+      const result = target === relay ? damageRelayMarshalRelay(amount, source)
+        : target === body ? damageBoss(target, amount, source) : damageRegularEnemy(target, amount, source);
+      return result.waveCompleted || isChoosingUpgrade || isGameOver || (body && body.hp <= 0);
+    }
+  };
+}
+
 function updateBullets(deltaTime) {
+  let world;
   for (const bullet of bullets.slice().reverse()) {
     if (!bullets.includes(bullet)) continue;
+    if (bullet.campaignPart) {
+      if (!canAttack()) return true;
+      world ??= campaignProjectileWorld();
+      if (CampaignProjectiles.advance(bullet, deltaTime, world)) return true;
+      continue;
+    }
     const movement = Battlefields.traceMovement(bullet,
       bullet.directionX * bullet.speed * deltaTime,
       bullet.directionY * bullet.speed * deltaTime,
@@ -2756,7 +3507,10 @@ function finalizeContinuousSpawn(pending) {
   const index = encounterController.pendingReservations.findIndex(item => item.reservation.id === pending.reservation.id);
   if (index >= 0) encounterController.pendingReservations.splice(index, 1);
   if (!positionStillValid(pending.enemy) && !positionEnemyForProfile(pending.enemy, pending.enemy.type)) {
-    ContinuousEncounter.cancelSpawn(encounterController, pending.reservation);
+    if (ContinuousEncounter.cancelSpawn(encounterController, pending.reservation) &&
+        pending.reservation.phase === ContinuousEncounter.PHASES.WAVE_COMING) {
+      observeTelemetry("recordComingRefund", () => ({ area: pending.reservation.area }));
+    }
     observeTelemetry("recordSpawnPlacementFailure", () => ({ selectedType: pending.enemy.type,
       reason: "camera-moved-before-introduction-dismiss" }));
     return false;
@@ -2764,7 +3518,7 @@ function finalizeContinuousSpawn(pending) {
   pending.enemy.lifecycle = ContinuousEncounter.LIFECYCLES.ENTERING;
   pending.enemy.hasEnteredViewport = false;
   pending.enemy.reservationPhase = pending.reservation.phase;
-  ContinuousEncounter.establishSpawn(pending.reservation);
+  ContinuousEncounter.establishSpawn(encounterController, pending.reservation);
   enemies.push(pending.enemy);
   observeTelemetry("recordContinuousSpawnCommitted", () => ({ type: pending.enemy.type,
     area: pending.reservation.area, phase: pending.reservation.phase }));
@@ -2792,7 +3546,7 @@ function dispatchContinuousSpawn(fill, requestedCeiling = null) {
     return counts;
   }, {});
   for (const type of types) {
-    const cap = ContinuousEncounter.CALIBRATION.mechanicCaps[type];
+    const cap = ContinuousEncounter.mechanicCap(type, Encounters.ENEMIES[type]);
     const area = ContinuousEncounter.visualArea(Encounters.ENEMIES[type]);
     if (Number.isFinite(cap) && (activeCounts[type] || 0) >= cap) {
       observeTelemetry("recordSpawnTypeRejected", () => ({ type, reason: "cap" }));
@@ -2809,35 +3563,34 @@ function dispatchContinuousSpawn(fill, requestedCeiling = null) {
   if (!legal.length) {
     if (isComing) {
       const minimumArea = Math.min(...types.map(type => ContinuousEncounter.visualArea(Encounters.ENEMIES[type])));
-      if (encounterController.comingRemainingArea < minimumArea) encounterController.comingRemainingArea = 0;
+      if (encounterController.comingRemainingArea < minimumArea) {
+        ContinuousEncounter.closeComingUnused(encounterController, "residual-below-minimum-type-area");
+      }
     }
     return false;
   }
   const requestCredit = Math.max(...legal.map(type => ContinuousEncounter.visualArea(Encounters.ENEMIES[type])));
   if (credit + 1e-9 < requestCredit) return false;
   const selected = ContinuousEncounter.selectType(legal, encounterController.spawnHistory, encounterController.typeRng);
-  for (const type of [selected, ...legal.filter(type => type !== selected)]) {
-    const definition = Encounters.ENEMIES[type];
-    const stats = Encounters.getScaledEnemyStats(definition.stats, stageRuntime.definition.enemyScaling);
-    const enemy = { type, waveId: currentWave.id, runtimeId: nextEnemyRuntimeId++, x: 0, y: 0, ...stats,
-      visualWidth: definition.visualWidth, visualHeight: definition.visualHeight,
-      collisionFootprint: { ...definition.collision }, navigationFootprint: { ...definition.navigation },
-      countsTowardEncounterProgress: true, lifecycle: ContinuousEncounter.LIFECYCLES.RESERVED,
-      behaviorRuntime: EnemyBehaviors.createRuntime(definition),
-      navigationRuntime: Battlefields.createNavigationRuntime(nextEnemyRuntimeId - 1) };
-    if (!positionEnemyForProfile(enemy, type)) continue;
-    const area = ContinuousEncounter.visualArea(definition);
-    const reservation = ContinuousEncounter.commitSpawn(encounterController, type, area, phase);
-    if (!reservation) return false;
-    const pending = { reservation, enemy };
-    if (beginSpawnIntroduction(type, pending)) {
-      encounterController.pendingReservations.push(pending);
-      return true;
-    }
-    return finalizeContinuousSpawn(pending);
+  observeTelemetry("recordSpawnTypeSelection", () => ({ type: selected }));
+  const definition = Encounters.ENEMIES[selected];
+  const stats = Encounters.getScaledEnemyStats(definition.stats, stageRuntime.definition.enemyScaling);
+  const enemy = { type: selected, waveId: currentWave.id, runtimeId: nextEnemyRuntimeId++, x: 0, y: 0, ...stats,
+    visualWidth: definition.visualWidth, visualHeight: definition.visualHeight,
+    collisionFootprint: { ...definition.collision }, navigationFootprint: { ...definition.navigation },
+    countsTowardEncounterProgress: true, lifecycle: ContinuousEncounter.LIFECYCLES.RESERVED,
+    behaviorRuntime: EnemyBehaviors.createRuntime(definition),
+    navigationRuntime: Battlefields.createNavigationRuntime(nextEnemyRuntimeId - 1) };
+  if (!positionEnemyForProfile(enemy, selected)) return false;
+  const area = ContinuousEncounter.visualArea(definition);
+  const reservation = ContinuousEncounter.commitSpawn(encounterController, selected, area, phase);
+  if (!reservation) return false;
+  const pending = { reservation, enemy };
+  if (beginSpawnIntroduction(selected, pending)) {
+    encounterController.pendingReservations.push(pending);
+    return true;
   }
-  if (isComing) encounterController.comingRemainingArea = 0;
-  return false;
+  return finalizeContinuousSpawn(pending);
 }
 
 function projectileTerrainResponse(bullet, obstacle) {
@@ -2882,8 +3635,10 @@ function isValidSpawnPosition(enemy) {
 
 function spawnBoss() {
   boss = { x: 0, y: 0, ...Encounters.BOSSES[stageRuntime.definition.boss].stats };
-  const edge = Math.random();
-  const edgeOffset = Math.random();
+  const random = dailyFlight || campaignRun
+    ? Battlefields.createSeededRng((battlefieldRuntime.seed ^ 0x626f7373) >>> 0) : Math.random;
+  const edge = random();
+  const edgeOffset = random();
   positionEnemyForSpawn(boss, edge, edgeOffset);
 
   hasBossSpawned = true;
@@ -3066,7 +3821,9 @@ function consumeProjectileHit(bullet, target) {
 function damageRegularEnemy(enemy, amount, { weaponId = "starter", hitKind = "projectile" } = {}) {
   if (!isCurrentEncounterEnemy(enemy)) return { hit: false, killed: false, waveCompleted: false };
   const hpBefore = enemy.hp;
+  if (campaignRun) amount *= 1 + 0.12 * campaignRun.salvos;
   enemy.hp -= amount;
+  combatFlash(enemy, enemy.hp <= 0 ? "kill" : "hit");
   const damage = Math.max(0, Math.min(amount, hpBefore));
   if (hitKind !== "arc") observeTelemetry("recordBulletHit", () => ({ enemyType: enemy.type, damage }));
   observeTelemetry("recordWeaponHit", () => ({ weaponId, enemyType: enemy.type, damage, hitKind }));
@@ -3082,6 +3839,12 @@ function damageRegularEnemy(enemy, amount, { weaponId = "starter", hitKind = "pr
   observeTelemetry("recordWeaponKill", () => ({ weaponId, enemyType: enemy.type }));
   awardRunScore(SCORE_TYPES.ENEMY_KILL, 1);
   xp += 1;
+  pilot.cooldown = CanvaWarEquipment.onKill(equipmentRuntime, pilot.cooldown);
+  if (campaignRun && weaponId !== "nova" && weaponId !== "field-kit") FieldKit.kill(campaignRun.kit, enemy);
+  if (Pilot.recordKill(pilot, enemy, weaponId)) {
+    combatFlash(player, "shield");
+    audioManager.play("streak");
+  }
   saveData.statistics.totalKills += 1;
   saveGame();
   audioManager.play("enemyKill", { world: true, pan: worldAudioPan(enemy), concurrency: 3 });
@@ -3100,13 +3863,47 @@ function damageBoss(target, amount, { weaponId = "starter", hitKind = "projectil
     return { hit: false, killed: false, waveCompleted: false };
   }
   const hpBefore = boss.hp;
+  if (campaignRun) amount *= 1 + 0.12 * campaignRun.salvos;
   boss.hp -= amount;
+  combatFlash(boss, "hit");
   const damage = Math.max(0, Math.min(amount, hpBefore));
   if (hitKind !== "arc") observeTelemetry("recordBulletHit", () => ({ enemyType: bossRuntime.encounterId, damage }));
   observeTelemetry("recordWeaponHit", () => ({ weaponId, enemyType: bossRuntime.encounterId, damage, hitKind }));
   audioManager.play(weaponId === "piercer" ? "piercerHit" : "weaponHit",
     { world: true, pan: worldAudioPan(boss), concurrency: 3 });
   return { hit: true, killed: boss.hp <= 0, waveCompleted: false, damage };
+}
+
+function damageRelayMarshalRelay(amount, { weaponId = "starter", hitKind = "projectile" } = {}) {
+  if (!isRelayMarshalActive() || boss.hp <= 0 || bossRuntime.relay.hp <= 0) {
+    return { hit: false, killed: false, waveCompleted: false };
+  }
+  const relay = bossRuntime.relay;
+  const hpBefore = relay.hp;
+  if (campaignRun) amount *= 1 + 0.12 * campaignRun.salvos;
+  relay.hp = Math.max(0, relay.hp - amount);
+  combatFlash(relay, relay.hp ? "hit" : "kill");
+  const damage = Math.max(0, Math.min(amount, hpBefore));
+  if (hitKind !== "arc") observeTelemetry("recordBulletHit", () => ({ enemyType: relay.runtimeId, damage }));
+  observeTelemetry("recordWeaponHit", () => ({ weaponId, enemyType: relay.runtimeId, damage, hitKind }));
+  audioManager.play(weaponId === "piercer" ? "piercerHit" : "weaponHit",
+    { world: true, pan: worldAudioPan(relay), concurrency: 3 });
+  if (relay.hp <= 0) {
+    bossRuntime.hazards.length = 0;
+    bossRuntime.hazardDamageRuntime.cooldown = 0;
+    bossRuntime.hazardDamageRuntime.inside = false;
+    if (bossRuntime.phase === RELAY_MARSHAL_PHASES.GROUND_WARNING) {
+      enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.BURST_TELEGRAPH);
+    }
+  }
+  // The Relay is part of the Boss encounter, not a regular Enemy kill.
+  return { hit: true, killed: relay.hp <= 0, waveCompleted: false, damage };
+}
+
+function circleIntersectsRect(x, y, radius, target) {
+  const nearestX = Math.max(target.x, Math.min(x, target.x + target.width));
+  const nearestY = Math.max(target.y, Math.min(y, target.y + target.height));
+  return Math.hypot(nearestX - x, nearestY - y) <= radius;
 }
 
 function resolveExplosionEvent({ x, y, radius, damage, weaponId = "launcher", attackId = null,
@@ -3117,12 +3914,17 @@ function resolveExplosionEvent({ x, y, radius, damage, weaponId = "launcher", at
     ? (runPhase === RUN_PHASES.BOSS_ACTIVE && boss ? [boss] : enemies.slice()) : [];
   for (const target of candidates) {
     if (hitTargets.has(target) || (target !== boss && !isCurrentEncounterEnemy(target))) continue;
+    if (target === boss && isRelayMarshalActive()) syncRelayMarshalTarget();
     const distance = Math.hypot(target.x + target.width / 2 - x,
       target.y + target.height / 2 - y);
-    if (distance > radius + Math.hypot(target.width, target.height) / 2) continue;
+    const relayHit = target === boss && isRelayMarshalActive() &&
+      bossRuntime.relay.hp > 0 && circleIntersectsRect(x, y, radius, bossRuntime.relay);
+    if (!relayHit && distance > radius + Math.hypot(target.width, target.height) / 2) continue;
     hitTargets.add(target);
-    const result = target === boss
-      ? damageBoss(target, damage, { weaponId, hitKind: effectKind })
+    const result = relayHit
+      ? damageRelayMarshalRelay(damage, { weaponId, hitKind: effectKind })
+      : target === boss
+        ? damageBoss(target, damage, { weaponId, hitKind: effectKind })
       : damageRegularEnemy(target, damage, { weaponId, hitKind: effectKind });
     if (result.hit) targets++;
     if (result.waveCompleted || isChoosingUpgrade || isGameOver) {
@@ -3189,7 +3991,8 @@ function explodeProjectile(bullet) {
 function handleBulletEnemyCollisions() {
   const traversal = bullets.slice().reverse();
   for (const bullet of traversal) {
-    if (!bullets.includes(bullet)) continue;
+    // Campaign shots already resolved along their full path in updateBullets.
+    if (bullet.campaignPart || !bullets.includes(bullet)) continue;
     prepareProjectileHitState(bullet);
 
     for (const enemy of enemies.slice().reverse()) {
@@ -3260,19 +4063,28 @@ function handleBulletBossCollisions() {
 
   for (let bulletIndex = bullets.length - 1; bulletIndex >= 0; bulletIndex--) {
     const bullet = bullets[bulletIndex];
+    if (bullet.campaignPart) continue;
     prepareProjectileHitState(bullet);
-
-    if (!bullet.hitTargets.has(boss) && isOverlapping(bullet, boss)) {
+    const relay = isRelayMarshalActive() ? syncRelayMarshalTarget() : null;
+    if (!bullet.hitTargets.has(boss) && (!relay || !bullet.hitTargets.has(relay)) &&
+        (isOverlapping(bullet, boss) || (relay?.hp > 0 && isOverlapping(bullet, relay)))) {
       if (bullet.explosionRadius > 0) explodeProjectile(bullet);
       else {
-        const hitResolution = resolveProjectileHit(bullet, boss);
-        const hpBefore = boss.hp;
-        consumeProjectileHit(bullet, boss);
-        const result = damageBoss(boss, hitResolution.damage, { weaponId: bullet.weaponId || "starter",
+        const hitTarget = relay?.hp > 0 && isOverlapping(bullet, relay) ? relay : boss;
+        const hitResolution = resolveProjectileHit(bullet, hitTarget);
+        const hpBefore = hitTarget.hp;
+        consumeProjectileHit(bullet, hitTarget);
+        // A piercing projectile may survive this hit, but this single projectile
+        // must not then damage the overlapping other part of the same Boss.
+        if (relay) bullet.hitTargets.add(hitTarget === relay ? boss : relay);
+        const result = hitTarget === relay
+          ? damageRelayMarshalRelay(hitResolution.damage, { weaponId: bullet.weaponId || "starter",
+            hitKind: hitResolution.execution ? "execution" : bullet.burstFollowup ? "double-tap" : "projectile" })
+          : damageBoss(boss, hitResolution.damage, { weaponId: bullet.weaponId || "starter",
           hitKind: hitResolution.execution ? "execution" : bullet.burstFollowup ? "double-tap" : "projectile" });
-        completeBurstProjectileHit(bullet, boss, hitResolution, result, hpBefore);
-        completePiercerProjectileHit(bullet, boss, hitResolution, result, hpBefore);
-        completeScatterProjectileHit(bullet, boss, hitResolution, result, hpBefore);
+        completeBurstProjectileHit(bullet, hitTarget, hitResolution, result, hpBefore);
+        completePiercerProjectileHit(bullet, hitTarget, hitResolution, result, hpBefore);
+        completeScatterProjectileHit(bullet, hitTarget, hitResolution, result, hpBefore);
       }
 
       if (boss.hp <= 0) {
@@ -3314,6 +4126,26 @@ function updateLevel() {
   }
 }
 
+function canRerollRewards() {
+  if (!rerollAvailable || !isChoosingUpgrade || isPlaytestMode || !currentUpgradeChoices.length) return false;
+  const loadout = weaponSlots.map(slot => slot.weaponId);
+  return RunBuild.REWARD_LIST.some(reward =>
+    !currentUpgradeChoices.some(choice => choice.id === reward.id) &&
+    RunBuild.canSelectReward(buildState, reward.id, loadout));
+}
+function rerollRewards() {
+  if (!canRerollRewards() || currentView !== APP_VIEWS.GAME) return;
+  // A one-use redraw gets its own level seed. Regular offers keep their original stream.
+  const rng = RunBuild.createRewardRng(rewardRngSeed ^ 0x726f6c6c ^ level);
+  const offers = RunBuild.generateRewardChoices(buildState, currentUpgradeChoices.length, rng,
+    weaponSlots.map(slot => slot.weaponId), currentUpgradeChoices.map(choice => choice.id));
+  if (!offers.length) return;
+  const retained = currentUpgradeChoices.slice(0, currentUpgradeChoices.length - offers.length);
+  currentUpgradeChoices = [...offers, ...retained];
+  rerollAvailable = false;
+  audioManager.play("weaponSwitch");
+  renderUpgradeChoices();
+}
 function chooseUpgrade(key) {
   if (!isChoosingUpgrade) return;
   const choiceIndex = Number(key) - 1;
@@ -3322,14 +4154,14 @@ function chooseUpgrade(key) {
 
   const result = RunBuild.applyReward(buildState, upgrade.id, {
     playerHp: player.hp,
-    basePlayer: RunBuild.PLAYER_BASE_STATS,
+    basePlayer: basePlayerStats(),
     loadout: weaponSlots.map(slot => slot.weaponId)
   });
   if (!result.applied) return;
 
   buildState = result.buildState;
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[activeWeaponSlotIndex].weaponId], buildState);
-  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
   player.speed = playerStats.speed;
   player.maxHp = playerStats.maxHp;
   player.hp = Math.min(player.maxHp, result.playerHp ?? player.hp);
@@ -3389,6 +4221,7 @@ function chooseUpgrade(key) {
 }
 
 function handlePlayerEnemyCollisions() {
+  if (pilot.dashTime > 0) return;
   rebuildEnemySpatialHash();
   const overlapping = [...nearbyEnemies(player)].filter(enemy =>
     isCurrentEncounterEnemy(enemy) && isOverlapping(player, enemy));
@@ -3447,6 +4280,7 @@ function handlePlayerEnemyCollisions() {
 }
 
 function handleBossPlayerCollision() {
+  if (pilot.dashTime > 0) return;
   if (!boss || !isOverlapping(player, boss)) {
     return;
   }
@@ -3903,6 +4737,134 @@ function updateEnemies(deltaTime) {
   }
 }
 
+function isRelayMarshalActive() {
+  return boss && bossRuntime?.encounterId === "boss-2-relay-marshal" &&
+    runPhase === RUN_PHASES.BOSS_ACTIVE;
+}
+
+function syncRelayMarshalTarget() {
+  if (!boss || !bossRuntime?.relay) return null;
+  const relay = bossRuntime.relay;
+  relay.x = boss.x + boss.width - relay.width - 8;
+  relay.y = boss.y + 8;
+  return relay;
+}
+
+function enterRelayMarshalPhase(phase) {
+  const runtime = bossRuntime;
+  const cycle = Encounters.BOSSES[runtime.encounterId].relayCycle;
+  runtime.phase = phase;
+  runtime.phaseElapsed = 0;
+  runtime.collisionPhase = phase;
+  if (phase === RELAY_MARSHAL_PHASES.GROUND_WARNING) {
+    if (runtime.relay.hp <= 0) { enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.BURST_TELEGRAPH); return; }
+    const predicted = Battlefields.nearestPlayablePoint({
+      x: player.x + player.width / 2 + playerVelocity.x * 0.75,
+      y: player.y + player.height / 2 + playerVelocity.y * 0.75
+    }, battlefieldRuntime);
+    // One Boss-owned zone at a time; the Relay is never a regular Enemy.
+    runtime.hazards.length = 0;
+    runtime.hazards.push({ id: `boss-2-zone-${runtime.nextHazardId++}`, kind: "denier",
+      x: predicted.x, y: predicted.y, radius: cycle.hazardRadius,
+      damage: cycle.hazardDamage, damageInterval: cycle.hazardDamageInterval,
+      activeDuration: cycle.hazardActiveDuration, remaining: cycle.groundWarningDuration,
+      phase: "TELEGRAPH" });
+  } else if (phase === RELAY_MARSHAL_PHASES.BURST_TELEGRAPH) {
+    const dx = player.x + player.width / 2 - (boss.x + boss.width / 2);
+    const dy = player.y + player.height / 2 - (boss.y + boss.height / 2);
+    const length = Math.hypot(dx, dy);
+    runtime.burstDirectionX = length > 0 ? dx / length : 1;
+    runtime.burstDirectionY = length > 0 ? dy / length : 0;
+  } else if (phase === RELAY_MARSHAL_PHASES.BURST) {
+    runtime.burstShotsFired = 0;
+    fireRelayMarshalProjectile();
+  }
+}
+
+function fireRelayMarshalProjectile() {
+  const runtime = bossRuntime;
+  const cycle = Encounters.BOSSES[runtime.encounterId].relayCycle;
+  const size = cycle.projectileSize;
+  runtime.projectiles.push({ id: runtime.nextProjectileId++, x: boss.x + boss.width / 2 - size / 2,
+    y: boss.y + boss.height / 2 - size / 2, width: size, height: size,
+    directionX: runtime.burstDirectionX, directionY: runtime.burstDirectionY,
+    speed: cycle.projectileSpeed, damage: 1, remaining: cycle.projectileLifetime });
+  runtime.burstShotsFired++;
+}
+
+function advanceRelayMarshalPhase() {
+  const runtime = bossRuntime;
+  if (runtime.phase === RELAY_MARSHAL_PHASES.APPROACH) {
+    enterRelayMarshalPhase(runtime.relay.hp > 0
+      ? RELAY_MARSHAL_PHASES.GROUND_WARNING : RELAY_MARSHAL_PHASES.BURST_TELEGRAPH);
+  } else if (runtime.phase === RELAY_MARSHAL_PHASES.GROUND_WARNING) {
+    const warning = runtime.hazards.find(hazard => hazard.phase === "TELEGRAPH");
+    if (warning && runtime.relay.hp > 0) {
+      warning.phase = "ACTIVE";
+      warning.remaining = warning.activeDuration;
+    }
+    enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.BURST_TELEGRAPH);
+  } else if (runtime.phase === RELAY_MARSHAL_PHASES.BURST_TELEGRAPH) {
+    enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.BURST);
+  } else if (runtime.phase === RELAY_MARSHAL_PHASES.BURST) {
+    if (runtime.burstShotsFired < 2) fireRelayMarshalProjectile();
+    enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.RECOVERY);
+  } else enterRelayMarshalPhase(RELAY_MARSHAL_PHASES.APPROACH);
+}
+
+function updateRelayMarshalObjects(deltaTime) {
+  const runtime = bossRuntime;
+  for (let index = runtime.hazards.length - 1; index >= 0; index--) {
+    const hazard = runtime.hazards[index];
+    if (hazard.phase !== "ACTIVE") continue;
+    hazard.remaining -= deltaTime;
+    if (hazard.remaining <= 1e-9) runtime.hazards.splice(index, 1);
+  }
+  const exposure = EnemyBehaviors.updateHazardDamageRuntime(
+    runtime.hazardDamageRuntime, runtime.hazards, player, deltaTime, isOverlapping);
+  if (exposure.damage > 0) takeDamage(exposure.damage, "boss-2-relay-zone");
+  if (isGameOver) return;
+  for (let index = runtime.projectiles.length - 1; index >= 0; index--) {
+    const projectile = runtime.projectiles[index];
+    const movement = moveEnemyProjectile(projectile,
+      projectile.directionX * projectile.speed * deltaTime,
+      projectile.directionY * projectile.speed * deltaTime);
+    projectile.remaining -= deltaTime;
+    if (movement.blocked || projectile.remaining <= 1e-9) {
+      runtime.projectiles.splice(index, 1);
+    } else if (isOverlapping(projectile, player)) {
+      runtime.projectiles.splice(index, 1);
+      takeDamage(projectile.damage, "boss-2-relay-projectile");
+      if (isGameOver) return;
+    }
+  }
+}
+
+function updateRelayMarshal(deltaTime) {
+  const runtime = bossRuntime;
+  const cycle = Encounters.BOSSES[runtime.encounterId].relayCycle;
+  let remaining = deltaTime;
+  while (remaining > 1e-9 && !isGameOver) {
+    const duration = runtime.phase === RELAY_MARSHAL_PHASES.APPROACH ? cycle.approachDuration
+      : runtime.phase === RELAY_MARSHAL_PHASES.GROUND_WARNING ? cycle.groundWarningDuration
+        : runtime.phase === RELAY_MARSHAL_PHASES.BURST_TELEGRAPH ? cycle.burstTelegraphDuration
+          : runtime.phase === RELAY_MARSHAL_PHASES.BURST ? cycle.shotSpacing : cycle.recoveryDuration;
+    const step = Math.min(remaining, Math.max(0, duration - runtime.phaseElapsed));
+    if (step <= 1e-9) { advanceRelayMarshalPhase(); continue; }
+    if (runtime.phase === RELAY_MARSHAL_PHASES.APPROACH &&
+        Math.hypot(player.x - boss.x, player.y - boss.y) > cycle.preferredRange) {
+      moveBossTowardPlayer(step);
+      runtime.collisionPhase = RELAY_MARSHAL_PHASES.APPROACH;
+      syncRelayMarshalTarget();
+    }
+    updateRelayMarshalObjects(step);
+    if (isGameOver) return;
+    runtime.phaseElapsed += step;
+    remaining -= step;
+    if (runtime.phaseElapsed >= duration - 1e-9) advanceRelayMarshalPhase();
+  }
+}
+
 function lockBossChargeDirection() {
   const directionX = player.x + player.width / 2 - (boss.x + boss.width / 2);
   const directionY = player.y + player.height / 2 - (boss.y + boss.height / 2);
@@ -4028,6 +4990,10 @@ function moveBossCharge(deltaTime) {
 
 function updateBoss(deltaTime) {
   if (!boss || !bossRuntime || !Number.isFinite(deltaTime) || deltaTime < 0) return;
+  if (bossRuntime.encounterId === "boss-2-relay-marshal") {
+    updateRelayMarshal(deltaTime);
+    return;
+  }
   let remaining = deltaTime;
   bossRuntime.collisionPhase = bossRuntime.phase;
 
@@ -4051,9 +5017,9 @@ function updateBoss(deltaTime) {
 }
 
 function drawPlayer() {
-  ctx.fillStyle = "#2563eb";
-  ctx.fillRect(player.x, player.y, player.width, player.height);
-  drawHealthBar(player);
+  ArenaArt.power(ctx, player, pilot);
+  ArenaArt.player(ctx, player, aimAngle(), weapon.id, playerVelocity.x !== 0 || playerVelocity.y !== 0, pilot.shipId);
+  ArenaArt.pilotStatus(ctx, player, pilot, Pilot.tuning);
 }
 
 function drawEquipmentFeedback() {
@@ -4100,26 +5066,21 @@ function drawEquipmentFeedback() {
 }
 
 function drawHealthBar(entity) {
-  const healthRatio = entity.hp / entity.maxHp;
-  const barHeight = 5;
-  const barY = entity.y - barHeight - 3;
-
+  if (entity !== boss && entity.hp >= entity.maxHp) return;
+  const ratio = Math.max(0, Math.min(1, entity.hp / entity.maxHp));
+  const height = entity === boss ? 6 : 4;
+  const y = entity.y - height - 4;
   ctx.save();
-  ctx.fillStyle = "#6b7280";
-  ctx.fillRect(entity.x, barY, entity.width, barHeight);
-
-  ctx.fillStyle = "#22c55e";
-  ctx.fillRect(entity.x, barY, entity.width * healthRatio, barHeight);
+  ctx.fillStyle = "#080e20";
+  ctx.fillRect(entity.x - 1, y - 1, entity.width + 2, height + 2);
+  ctx.fillStyle = entity === boss ? "#ff78a4" : "#ff765e";
+  ctx.fillRect(entity.x, y, entity.width * ratio, height);
   ctx.restore();
 }
 
 function drawEnemyVisual(targetContext, type, x, y, width, height, preview = false) {
   targetContext.save();
-  targetContext.fillStyle = enemyColors[type] || "#dc2626";
-  targetContext.strokeStyle = "#05070b";
-  targetContext.lineWidth = Math.max(3, Math.min(width, height) * 0.08);
-  targetContext.fillRect(x, y, width, height);
-  targetContext.strokeRect(x, y, width, height);
+  ArenaArt.enemy(targetContext, type, x, y, width, height);
   if (preview && ["denier", "artillery", "trapper"].includes(type)) {
     targetContext.beginPath();
     targetContext.arc(x + width * 0.72, y + height * 0.82, width * 0.38, 0, Math.PI * 2);
@@ -4208,6 +5169,31 @@ function drawBoss() {
   }
 
   const phase = bossRuntime?.phase;
+  if (bossRuntime?.encounterId === "boss-2-relay-marshal") {
+    ctx.fillStyle = phase === RELAY_MARSHAL_PHASES.RECOVERY ? "#0f766e" : "#164e63";
+    ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+    ctx.strokeStyle = "#67e8f9";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(boss.x + 3, boss.y + 3, boss.width - 6, boss.height - 6);
+    const relay = syncRelayMarshalTarget();
+    ctx.fillStyle = relay.hp > 0 ? "#facc15" : "#475569";
+    ctx.fillRect(relay.x, relay.y, relay.width, relay.height);
+    ctx.strokeStyle = relay.hp > 0 ? "#fef08a" : "#94a3b8";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(relay.x, relay.y, relay.width, relay.height);
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold 10px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(relay.hp > 0 ? "RELAY" : "OFF",
+      relay.x + relay.width / 2, relay.y + 22);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(relay.x + 4, relay.y + relay.height - 10, relay.width - 8, 6);
+    ctx.fillStyle = relay.hp > 0 ? "#facc15" : "#64748b";
+    ctx.fillRect(relay.x + 4, relay.y + relay.height - 10,
+      (relay.width - 8) * relay.hp / relay.maxHp, 6);
+    drawHealthBar(boss);
+    return;
+  }
   if (phase === BOSS_PHASES.TELEGRAPH) {
     const centerX = boss.x + boss.width / 2;
     const centerY = boss.y + boss.height / 2;
@@ -4224,30 +5210,16 @@ function drawBoss() {
     ctx.stroke();
     ctx.restore();
   }
-  ctx.fillStyle = phase === BOSS_PHASES.TELEGRAPH ? "#f59e0b" :
-    phase === BOSS_PHASES.CHARGE ? "#dc2626" :
-      phase === BOSS_PHASES.RECOVERY ? "#6d28d9" : "#7e22ce";
-  ctx.fillRect(boss.x, boss.y, boss.width, boss.height);
+  ArenaArt.boss(ctx, boss, phase, campaignNumber());
   drawHealthBar(boss);
 }
 
 function drawBullets() {
   for (const bullet of bullets) {
-    if (!isWorldVisible(bullet, 8)) continue;
-    ctx.fillStyle = bullet.burstFollowup ? "#67e8f9" :
-      bullet.burstShotIndex === 3 && bullet.burstSequence?.weaponSnapshot?.burstEffects?.executionProtocol
-        ? "#fef08a" : "#facc15";
-    ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
+    if (bullet.campaignPart && bullet.delay !== undefined) {
+      if (isWorldVisible(bullet, 48)) CampaignProjectiles.drawTimer(ctx, bullet);
+    } else if (isWorldVisible(bullet, 36)) ArenaArt.bullet(ctx, bullet);
   }
-}
-
-function drawWeaponDamage() {
-  ctx.save();
-  ctx.fillStyle = "#111827";
-  ctx.font = "20px sans-serif";
-  ctx.textAlign = "right";
-  ctx.fillText(`Damage: ${formatNumber(weapon.damage)}`, canvas.width - 15, 30);
-  ctx.restore();
 }
 
 function drawWeaponEffects() {
@@ -4311,25 +5283,59 @@ function drawWeaponEffects() {
 
 function drawBattlefield() {
   if (!battlefieldRuntime) return;
+  ArenaArt.floor(ctx, battlefieldRuntime.definition.bounds, cameraViewportRect(),
+    { stage: campaignNumber(), wave: (stageRuntime?.waveIndex ?? 0) + 1, elapsed: pilot.elapsed, boss: !!boss });
   for (const obstacle of battlefieldRuntime.definition.obstacles) {
     if (!isWorldVisible(obstacle, 8)) continue;
-    ctx.fillStyle = "#1f2937";
-    ctx.fillRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height);
-    ctx.fillStyle = "#475569";
-    ctx.fillRect(obstacle.x + 5, obstacle.y + 5,
-      Math.max(0, obstacle.width - 10), Math.max(0, obstacle.height - 10));
-    ctx.fillStyle = "rgba(148, 163, 184, 0.38)";
-    ctx.fillRect(obstacle.x + 5, obstacle.y + 5, Math.max(0, obstacle.width - 10), 5);
+    if (campaignRun) FieldArt.obstacle(ctx, obstacle, stageNumber());
+    else ArenaArt.obstacle(ctx, obstacle);
   }
 }
 
 function drawBehaviorArena() {
   const living = enemies.filter(isCurrentEncounterEnemy);
   EnemyBehaviors.drawArenaCues(ctx, living, hazards, Encounters.ENEMIES, {
+    shotEndpoint(origin, direction, reach) {
+      const shot = { x: origin.x - 5, y: origin.y - 5, width: 10, height: 10 };
+      moveEnemyProjectile(shot, direction.x * reach, direction.y * reach);
+      return { x: shot.x + 5, y: shot.y + 5 };
+    },
     bounds: battlefieldRuntime.definition.bounds,
     player,
     isVisible: isWorldVisible
   });
+  for (const unit of living) ArenaArt.windup(ctx, unit, player, Encounters.ENEMIES[unit.type].behavior);
+  if (isRelayMarshalActive()) {
+    ctx.save();
+    for (const hazard of bossRuntime.hazards) {
+      if (!isWorldVisible({ x: hazard.x - hazard.radius, y: hazard.y - hazard.radius,
+        width: hazard.radius * 2, height: hazard.radius * 2 }, 8)) continue;
+      ctx.beginPath();
+      ctx.arc(hazard.x, hazard.y, hazard.radius, 0, Math.PI * 2);
+      ctx.fillStyle = hazard.phase === "TELEGRAPH" ? "rgba(250,204,21,.14)" : "rgba(239,68,68,.25)";
+      ctx.strokeStyle = hazard.phase === "TELEGRAPH" ? "#fde047" : "#f87171";
+      ctx.lineWidth = 4;
+      ctx.setLineDash(hazard.phase === "TELEGRAPH" ? [10, 7] : []);
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    if (bossRuntime.phase === RELAY_MARSHAL_PHASES.BURST_TELEGRAPH && isWorldVisible(boss, 24)) {
+      const centerX = boss.x + boss.width / 2, centerY = boss.y + boss.height / 2;
+      const bounds = battlefieldRuntime.definition.bounds;
+      const length = Math.hypot(bounds.width, bounds.height);
+      ctx.beginPath(); ctx.moveTo(centerX, centerY);
+      ctx.lineTo(centerX + bossRuntime.burstDirectionX * length,
+        centerY + bossRuntime.burstDirectionY * length);
+      ctx.strokeStyle = "#67e8f9"; ctx.lineWidth = 6; ctx.setLineDash([14, 10]); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for (const projectile of bossRuntime.projectiles) {
+      if (!isWorldVisible(projectile, 8)) continue;
+      ctx.fillStyle = "#fb7185";
+      ctx.fillRect(projectile.x, projectile.y, projectile.width, projectile.height);
+    }
+    ctx.restore();
+  }
 }
 
 function isWorldVisible(body, padding = 0) {
@@ -4593,7 +5599,7 @@ function preparePlaytestBuildDemoStep() {
     return false;
   }
   weapon = RunBuild.resolveWeaponStats(Weapons.DEFINITIONS[weaponSlots[activeWeaponSlotIndex].weaponId], buildState);
-  playerStats = RunBuild.resolvePlayerStats(RunBuild.PLAYER_BASE_STATS, buildState);
+  playerStats = RunBuild.resolvePlayerStats(basePlayerStats(), buildState);
   player.speed = playerStats.speed;
   player.maxHp = playerStats.maxHp;
   isChoosingUpgrade = true;
@@ -4606,13 +5612,20 @@ function preparePlaytestBuildDemoStep() {
 function renderUpgradeChoices() {
   clearElement(upgradeChoices);
   upgradeTitle.textContent = "LEVEL UP";
-  upgradeMessage.textContent = "Choose one upgrade. Press 1, 2, or 3.";
+  upgradeMessage.textContent = "Choose one upgrade for this run.";
+  const redraw = document.getElementById("rerollButton");
+  redraw.hidden = isPlaytestMode;
+  redraw.disabled = !canRerollRewards();
+  const shortcut = globalThis.matchMedia?.("(pointer: coarse)")?.matches ? "" : "R · ";
+  redraw.textContent = !rerollAvailable ? "REROLL USED" : redraw.disabled ? "NO ALTERNATIVES" : shortcut + "REROLL  1 / 1";
   currentUpgradeChoices.forEach((upgrade, index) => {
     const currentStack = RunBuild.getRewardRank(buildState, upgrade.id);
     const effectLines = RunBuild.getNextRewardEffectLines(buildState, upgrade.id);
     const card = document.createElement("button");
     card.type = "button";
     card.className = "upgrade-card";
+    card.dataset.reward = upgrade.id;
+    card.dataset.kind = upgrade.category;
     card.dataset.choiceIndex = String(index);
     card.setAttribute?.("aria-label", `${index + 1}. ${upgrade.displayName || upgrade.name}. ${effectLines.join(". ")}. ${currentStack} of ${upgrade.maxRank}`);
     card.append(
@@ -4620,7 +5633,9 @@ function renderUpgradeChoices() {
       textElement("span", "upgrade-card-effect", effectLines.join(" · ")),
       textElement("span", "upgrade-card-stack", `${upgrade.category.toUpperCase()} · ${currentStack} / ${upgrade.maxRank}`)
     );
-    card.addEventListener("click", () => chooseUpgrade(String(index + 1)));
+    card.addEventListener("click", () => {
+      if (currentUpgradeChoices[index] === upgrade) chooseUpgrade(String(index + 1));
+    });
     upgradeChoices.append(card);
   });
   upgradeOverlay.hidden = false;
@@ -4628,6 +5643,8 @@ function renderUpgradeChoices() {
 }
 
 function renderBuildPanel() {
+  document.getElementById("readoutDamage").textContent = formatNumber(weapon.damage * (1 + (campaignRun?.salvos || 0) * .12));
+  document.getElementById("readoutSpeed").textContent = formatNumber(player.speed, 0);
   if (slotAValue) slotAValue.textContent = Weapons.DEFINITIONS[weaponSlots[0]?.weaponId]?.name || "—";
   if (slotBValue) slotBValue.textContent = Weapons.DEFINITIONS[weaponSlots[1]?.weaponId]?.name || "—";
   if (activeWeaponValue) activeWeaponValue.textContent = `${activeWeaponSlotIndex === 0 ? "A" : "B"}: ${weapon.name}`;
@@ -4661,7 +5678,54 @@ function renderHudMeter(element, fill, value, maximum, valueText) {
   return ratio;
 }
 
+const pilotHud = Object.fromEntries(["dashState", "dashFill", "chainValue", "chainFill", "shieldState",
+  "powerButton", "powerLabel", "powerValue", "touchPower", "assistButton", "touchDash", "touchShield",
+  "readoutChain", "readoutRate", "readoutSpeed", "deployKit", "touchKit"].map(id => [id, document.getElementById(id)]));
+function updatePilotHud() {
+  const ready = !pilot.cooldown;
+  const dashLabel = ready ? "READY" : `${pilot.cooldown.toFixed(1)}s`;
+  const active = pilot.auto || touchControls.held;
+  const count = pilot.chain % Pilot.tuning.killsPerShield;
+  const setLabel = (element, text) => { if (element.textContent !== text) element.textContent = text; };
+  setLabel(pilotHud.dashState, dashLabel);
+  const skill = Pilot.ships[pilot.shipId];
+  const charged = pilot.energy === 100 && !pilot.powerTime;
+  const powerText = pilot.powerTime ? pilot.powerTime.toFixed(1) + "s"
+    : charged ? "READY" : Math.floor(pilot.energy) + "%";
+  setLabel(pilotHud.powerLabel, "E · " + skill.power.toUpperCase());
+  setLabel(pilotHud.powerValue, powerText);
+  setLabel(pilotHud.touchPower, charged ? skill.power.toUpperCase() : "SKILL " + powerText);
+  for (const button of [pilotHud.powerButton, pilotHud.touchPower]) {
+    button.disabled = !charged || !canAttack();
+    button.classList.toggle("charged", charged);
+    if (button.dataset.ship !== pilot.shipId) button.dataset.ship = pilot.shipId;
+    button.style.backgroundSize = (pilot.powerTime ? 100 * pilot.powerTime / skill.duration : pilot.energy) + "% 100%";
+  }
+  setLabel(pilotHud.touchDash, ready ? "DASH" : dashLabel);
+  setLabel(pilotHud.touchShield, pilot.shield ? "SHIELD" : `×${pilot.chain}`);
+  setLabel(pilotHud.chainValue, `×${pilot.chain}`);
+  for (const button of [pilotHud.deployKit, pilotHud.touchKit]) {
+    const slot = campaignRun?.kit.slot;
+    button.hidden = !campaignRun;
+    button.disabled = !slot || !canAttack();
+    setLabel(button, button === pilotHud.touchKit ? (slot || "KIT").toUpperCase()
+      : slot ? "R · PLACE " + slot.toUpperCase() : "FIELD KIT · EMPTY");
+  }
+  setLabel(pilotHud.readoutSpeed, formatNumber(movementSpeed(), 0));
+  setLabel(pilotHud.readoutChain, `×${pilot.bestChain}`);
+  setLabel(pilotHud.readoutRate, `${formatNumber(activeFireRate())} / s`);
+  setLabel(pilotHud.shieldState, pilot.shield ? "SHIELD ACTIVE" : `SHIELD  ${count} / ${Pilot.tuning.killsPerShield}`);
+  setLabel(pilotHud.assistButton, `F  ·  AUTO FIRE  ${active ? "ON" : "OFF"}`);
+  pilotHud.assistButton.setAttribute("aria-pressed", String(pilot.auto));
+  pilotHud.shieldState.classList.toggle("charged", pilot.shield);
+  pilotHud.dashFill.style.width = `${100 * (1 - pilot.cooldown / Pilot.tuning.dashCooldown)}%`;
+  pilotHud.chainFill.style.width = `${100 * pilot.chainTime / Pilot.tuning.chainWindow}%`;
+}
+
+const openingRampSeconds = ContinuousEncounter.CALIBRATION.openingRamp
+  .filter(step => Number.isFinite(step.until)).at(-1)?.until || 0;
 function updateHud() {
+  updatePilotHud();
   hpValue.textContent = `${formatNumber(player.hp)} / ${formatNumber(player.maxHp)}`;
   renderHudMeter(hpBar, hpBarFill, player.hp, player.maxHp, hpValue.textContent);
   scoreValue.textContent = score;
@@ -4675,31 +5739,42 @@ function updateHud() {
   if (playtestWaveComingButton) playtestWaveComingButton.textContent =
     isMultiStagePlaytest && runPhase === RUN_PHASES.BOSS_ACTIVE
       ? "DEMO BOSS CLEAR" : "DEMO WAVE COMING";
-  encounterBar?.classList?.remove?.("is-preparing", "is-boss");
+  encounterBar?.classList?.remove?.("is-preparing", "is-boss", "is-finale");
   if (runPhase === RUN_PHASES.BOSS_ACTIVE && boss) {
-    stageValue.textContent = "BOSS";
+    const guardian = bossRuntime?.campaign;
+    const finale = guardian?.stage === 100;
+    stageValue.textContent = guardian ? guardian.stage + " · " + guardian.title.toUpperCase() +
+      (finale ? " · " + ["I", "II", "III"][guardian.phase - 1] : "") : "BOSS";
+    if (finale) encounterBar.classList.add("is-finale");
     waveValue.textContent = `${Math.ceil(Math.max(0, boss.hp))} / ${boss.maxHp}`;
     encounterBar?.classList?.add?.("is-boss");
     renderHudMeter(encounterBar, encounterBarFill, boss.hp, boss.maxHp, `Boss HP ${waveValue.textContent}`);
   } else if (runPhase === RUN_PHASES.WAVE_ACTIVE && encounterController?.phase === ContinuousEncounter.PHASES.WAVE_COMING) {
-    stageValue.textContent = `STAGE ${stageIndex + 1} · WAVE ${waveNumber} INCOMING`;
+    stageValue.textContent = `STAGE ${stageNumber()} · WAVE ${waveNumber} INCOMING`;
     const committed = encounterController.comingCommittedArea;
     const budget = encounterController.comingBudgetArea;
     const ratio = renderHudMeter(encounterBar, encounterBarFill, committed, budget, "Reinforcements incoming");
     waveValue.textContent = `${Math.round(ratio * 100)}%`;
   } else if (runPhase === RUN_PHASES.WAVE_ACTIVE && encounterController?.waveProgressArmed &&
       encounterController.target > 0) {
-    stageValue.textContent = `STAGE ${stageIndex + 1} · WAVE ${waveNumber} / ${waveCount}`;
+    stageValue.textContent = `STAGE ${stageNumber()} · WAVE ${waveNumber} / ${waveCount}`;
     waveValue.textContent = `${Math.min(encounterController.progress, encounterController.target)} / ${encounterController.target}`;
     renderHudMeter(encounterBar, encounterBarFill, encounterController.progress, encounterController.target,
       `Wave progress ${waveValue.textContent}`);
   } else {
     stageValue.textContent = runPhase === RUN_PHASES.INTERMISSION
-      ? `STAGE ${stageIndex + 1} · BOSS INCOMING`
-      : `STAGE ${stageIndex + 1} · WAVE ${Math.min(waveNumber, Math.max(1, waveCount))} / ${waveCount}`;
-    waveValue.textContent = "PREPARING";
-    encounterBar?.classList?.add?.("is-preparing");
-    renderHudMeter(encounterBar, encounterBarFill, 0, 1, "Preparing encounter");
+      ? `STAGE ${stageNumber()} · BOSS INCOMING`
+      : `STAGE ${stageNumber()} · WAVE ${Math.min(waveNumber, Math.max(1, waveCount))} / ${waveCount}`;
+    const opening = runPhase === RUN_PHASES.WAVE_ACTIVE && encounterController?.combatElapsed > 0;
+    waveValue.textContent = opening ? "SURVIVE" : "PREPARING";
+    if (opening && !ContinuousEncounter.openingRampComplete(encounterController)) {
+      const elapsed = encounterController.combatElapsed;
+      renderHudMeter(encounterBar, encounterBarFill, elapsed, openingRampSeconds,
+        `Opening swarm, ${Math.ceil(openingRampSeconds - elapsed)} seconds left`);
+    } else {
+      encounterBar?.classList?.add?.("is-preparing");
+      renderHudMeter(encounterBar, encounterBarFill, 0, 1, opening ? "Survive the swarm" : "Preparing encounter");
+    }
   }
 }
 
@@ -4726,8 +5801,9 @@ function updateArenaPresentation() {
     intermissionDetail.textContent = "";
     intermissionCountdown.textContent = "";
   } else if (showIntermission) {
-    intermissionTitle.textContent = `WAVE ${stageRuntime.waveIndex + 1} CLEAR`;
-    intermissionDetail.textContent = "BOSS INCOMING";
+    intermissionTitle.textContent = campaignRun ? CampaignBoss.title(stageNumber()).toUpperCase()
+      : `WAVE ${stageRuntime.waveIndex + 1} CLEAR`;
+    intermissionDetail.textContent = campaignRun ? CampaignBoss.tip(stageNumber()) : "BOSS INCOMING";
     intermissionCountdown.textContent = String(Math.ceil(Math.max(0, Encounters.CONFIG.intermission - intermissionTimer)));
   }
   const edgeCounts = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -4752,7 +5828,7 @@ function updateArenaPresentation() {
 
 function drawPhasePresentation() {
   let title = "", subtitle = "";
-  if (runPhase === RUN_PHASES.STAGE_CLEAR) title = `STAGE ${stageIndex + 1} CLEAR`;
+  if (runPhase === RUN_PHASES.STAGE_CLEAR) title = `STAGE ${stageNumber()} CLEAR`;
   if (isGameOver || isVictory || isAbandoned) {
     title = isAbandoned ? "ABANDONED" : isVictory ? "VICTORY" : "GAME OVER";
     subtitle = lastSettlement ? `Score ${lastSettlement.finalScore} · Points ${lastSettlement.points}` : "No secured checkpoint · Points 0";
@@ -4792,6 +5868,11 @@ function initializePlaytestTelemetry() {
           obstacleCount: battlefieldRuntime.definition.obstacles.length } : null,
         prototype: Encounters.isPrototypeEnabled(globalThis.location?.search || "") ? Encounters.COMBAT_VARIETY_V1.id : null,
         rosterPlanner: { requested: isRosterPlanPlaytest,
+          activePolicy: isCapacityRosterPlaytest ? "capacity-roster-v1" :
+            isStageTwoCombatPlaytest ? "stage2-combat-v1" :
+              isThreeStagePlaytest ? "three-stage-technical" :
+              isMultiStagePlaytest ? RosterIntegration.MULTI_STAGE_EXPERIMENT.id :
+                isRosterPlanPlaytest ? RosterIntegration.EXPERIMENT.id : "default-stage-1",
           ...(isMultiStagePlaytest ? { multiStage: true } : {}),
           ...(isStageRewardPlaytest ? { stageReward: true } : {}),
           ...(isThreeStagePlaytest ? { threeStage: true,
@@ -4885,28 +5966,35 @@ function gameLoop(timestamp) {
   const deltaTime = lastTime === null ? 0 : (timestamp - lastTime) / 1000;
   lastTime = timestamp;
 
-  if (currentView === APP_VIEWS.GAME || currentView === APP_VIEWS.RESULTS) update(deltaTime);
+  if (currentView === APP_VIEWS.GAME) update(Math.min(0.05, deltaTime));
+  else if (currentView === APP_VIEWS.RESULTS) update(deltaTime);
   if (currentView === APP_VIEWS.GAME) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#7dd3fc";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     if (cameraRuntime) ctx.translate(-cameraRuntime.x, -cameraRuntime.y);
     drawBattlefield();
+    ArenaArt.trail(ctx);
+    if (campaignRun) {
+      for (const pad of stageRuntime?.pads || []) FieldArt.pad(ctx, pad, pilot.elapsed);
+      FieldKitArt.draw(ctx, campaignRun.kit, pilot.elapsed);
+    }
+    ArenaArt.salvage(ctx, pilot);
     drawBehaviorArena();
-    drawPlayer();
-    drawEquipmentFeedback();
     drawWeaponEffects();
     drawEnemies();
+    if (boss && bossRuntime?.campaign) CampaignBoss.draw(ctx, bossRuntime.campaign, cameraViewportRect());
     drawBoss();
     drawBullets();
+    drawPlayer();
+    drawEquipmentFeedback();
+    ArenaArt.sparks(ctx);
     ctx.restore();
-    drawWeaponDamage();
     updateArenaPresentation();
     drawPhasePresentation();
     updateHud();
   }
 
+  syncMusic();
   requestAnimationFrame(gameLoop);
 }
 

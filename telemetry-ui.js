@@ -119,6 +119,24 @@
         return null;
       }
     }
+    function downloadRunReport() {
+      const report = telemetry.getRunReport();
+      const run = report?.runs?.[0];
+      if (!run) throw new Error("No Run report is available");
+      if (typeof Blob !== "function" || !global.URL?.createObjectURL) return copyReport(false);
+      const json = JSON.stringify(report, null, 2);
+      const url = global.URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const anchor = document.createElement("a");
+      const policy = String(run.activeRosterPolicy || "default-stage-1").replace(/[^a-z0-9-]/gi, "-");
+      anchor.href = url;
+      anchor.download = `canva-war-${policy}-seed-${run.attemptSeed ?? "unknown"}-run-${run.runSequence}.json`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      global.setTimeout(() => global.URL.revokeObjectURL(url), 0);
+      status.textContent = "Current Run JSON downloaded.";
+      return json;
+    }
     function button(label, action) {
       const node = element("button", label);
       node.type = "button";
@@ -132,6 +150,12 @@
     });
     const sessionButton = button("COPY SESSION REPORT", () => copyReport(true));
     button("COPY RUN REPORT", () => copyReport(false));
+    button("DOWNLOAD RUN JSON", downloadRunReport);
+    const resultsDownload = element("button", "DOWNLOAD RUN JSON");
+    resultsDownload.type = "button";
+    resultsDownload.hidden = true;
+    resultsDownload.addEventListener("click", safe(downloadRunReport));
+    document.querySelector(".results-actions")?.append(resultsDownload);
     const retryButton = button("RETRY TELEMETRY", () => bridge?.retry());
     const downloadButton = button("DOWNLOAD TELEMETRY JSON", () => bridge?.downloadPending());
     function refreshTransport(transport = bridge?.getStatus?.()) {
@@ -142,7 +166,11 @@
     bridge?.subscribe?.(refreshTransport);
     const refresh = safe(() => {
       const run = telemetry.getCurrentRun();
+      badge.textContent = run
+        ? `PLAYTEST · ${run.activeRosterPolicy || "default-stage-1"} · SEED ${run.attemptSeed ?? "unknown"}`
+        : "PLAYTEST MODE";
       controls.hidden = !(run?.completed || bridge?.enabled);
+      resultsDownload.hidden = !run?.completed;
       sessionButton.hidden = telemetry.getSessionReport().runs.length < 2;
       panel.hidden = true;
       raw.hidden = true;
@@ -152,6 +180,7 @@
     global.CanvaWarPlaytest = Object.freeze({
       getCurrentRun: safe(() => telemetry.getCurrentRun()),
       getSessionReport: safe(() => telemetry.getSessionReport()),
+      downloadRunReport: safe(downloadRunReport),
       copySessionReport: () => copyReport(true)
     });
     refresh();

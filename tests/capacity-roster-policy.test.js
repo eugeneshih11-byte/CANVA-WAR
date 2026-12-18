@@ -7,7 +7,7 @@ const Planner = require("../roster-planner.js");
 const Definitions = require("../run-definitions.js");
 const Integration = require("../roster-integration.js");
 
-const catalog = globalThis.Encounters.ENEMIES;
+const catalog = globalThis.Encounters.ARCADE_ENEMIES;
 const allIds = Object.keys(catalog);
 const stageOne = globalThis.Encounters.STAGES[0];
 const waveCounts = [[2, 2, 3, 4, 4], [2, 2, 3, 4, 4], [3, 3, 4, 5, 5]];

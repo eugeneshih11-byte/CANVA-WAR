@@ -5,7 +5,7 @@ const Weapons = require("../weapons.js");
 const close = (actual, expected, tolerance = 1e-12) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} should equal ${expected}`);
 
-test("six immutable production Weapons expose distinct attack identities", () => {
+test("twelve immutable Weapons expose distinct attack identities", () => {
   assert.deepEqual(Weapons.STARTER, {
     id: "starter", name: "Starter", attackKind: "projectile",
     supportedWeaponUpgrades: ["rapid-fire", "heavy-shot", "split-shot"], damage: 2, fireRate: 4,
@@ -14,7 +14,8 @@ test("six immutable production Weapons expose distinct attack identities", () =>
     spreadDegrees: 0, pierce: 0
   });
   assert.deepEqual(Object.keys(Weapons.DEFINITIONS),
-    ["starter", "scatter", "piercer", "burst", "launcher", "arc-blade"]);
+    ["starter", "scatter", "piercer", "burst", "launcher", "arc-blade",
+      "twin", "needle", "flak", "helix", "comet-cannon", "prism"]);
   assert.equal(Weapons.DEFINITIONS.scatter.projectileCount, 5);
   assert.equal(Weapons.DEFINITIONS.piercer.pierce, 4);
   assert.equal(Weapons.DEFINITIONS.burst.burstCount, 3);

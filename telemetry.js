@@ -71,8 +71,17 @@
       encounter.data.playerLevelEnd = endPlayer.playerLevel;
       encounter.data.equipment.finalState = copy(endPlayer.equipment?.state || encounter.data.equipment.finalState);
       encounter.data.outcome = outcome || "run-ended-other";
+      for (const interval of [...encounter.data.waveComingIntervals, ...encounter.data.settlingIntervals]) {
+        if (interval.durationSeconds !== null) continue;
+        interval.endedAt = timestamp();
+        interval.durationSeconds = encounter.data.encounterElapsedTime - interval.startActiveSecond;
+        if (Object.hasOwn(interval, "closureReason")) interval.closureReason = `interrupted-${encounter.data.outcome}`;
+      }
       run.finalPlayerLevel = endPlayer.playerLevel;
       run.encounters.push(encounterSnapshot());
+      run.encounterTransitions.push({ event: "ended", type: encounter.data.type,
+        stageId: encounter.data.stageId, waveIndex: encounter.data.waveIndex,
+        outcome: encounter.data.outcome, at: timestamp() });
       encounter = null;
     }
     function finishRun({ endReason = "run-ended-other", player, settlement = null } = {}) {
@@ -100,6 +109,9 @@
         completed: false, stageReached: null, waveReached: 0, bossReached: false, victory: false,
         battlefieldId, battlefieldSeed, worldWidth, worldHeight, obstacleCount,
         rosterPlan: rosterPlanSnapshot,
+        activeRosterPolicy: rosterPlanSnapshot.activePolicy || "default-stage-1",
+        attemptSeed: rosterPlanSnapshot.attemptSeed ?? battlefieldSeed,
+        encounterTransitions: [], introductionEvents: [],
         ...(rosterPlanSnapshot?.multiStage ? { stageEvents: [] } : {}),
         playerStart, startingLoadout: playerStart.loadout || null,
         startingEquipment: playerStart.equipment?.equipped || null,
@@ -162,12 +174,22 @@
         visibleFill: 0, spawnReservedFill: 0, returnReservedFill: 0, reservedFill: 0, projectedFill: 0,
         fillIntegral: 0, fillSampleTime: 0, minimumVisibleFill: null, maximumVisibleFill: 0,
         normalRefillEvents: 0, normalRefillRequestedArea: 0,
+        weightedSelectionsByType: {}, placementAttemptsByType: {}, committedSpawnsByType: {},
+        selectedTypeHistory: [], attemptedTypeHistory: [], committedTypeHistory: [],
+        fillSamples: [], fillSamplesTruncated: false, readinessBandEvents: [],
+        readinessBandActive: false, waveProgressArmedAtActiveSecond: null,
+        openingReadinessStableTimeMax: 0, openingReadinessHeldHalfSecond: false,
+        phaseTransitions: [], settlingIntervals: [], waveComingIntervals: [],
+        comingRefundedArea: 0,
         configuredFillBand: { minimum: 0.15, target: 0.20, maximum: 0.25, ceiling: 0.70 },
         effectiveOpeningTarget: 0, managedRegularEnemyCount: 0, peakManagedRegularEnemyCount: 0,
-        dispatchPulseCount: 0, reservationsCommittedByPulse: [], spawnBlockedByFill: 0,
+        dispatchPulseCount: 0, normalDispatchCount: 0, comingDispatchCount: 0,
+        reservationsCommittedByPulse: [], spawnBlockedByFill: 0,
         spawnBlockedByManagedCap: 0,
         waveComingStartFill: 0, waveComingSelectedDelta: 0, waveComingDelta: 0,
         waveComingTarget: 0, waveComingBudgetArea: 0, waveComingCommittedArea: 0,
+        waveComingRemainingArea: 0, unusedComingBudget: 0,
+        comingNoProgressDuration: 0, comingClosureReason: null,
         waveComingPeakProjectedFill: 0,
         eligibleEnemyTypes: source.eligibleEnemyTypes || [], newlyUnlockedTypes: [],
         newlyIntroducedTypes: [], introductionSuppressedTypes: [],
@@ -177,6 +199,8 @@
         spawnTypeRejectedByCap: {}, spawnTypeRejectedByFill: {}, spawnTypeRejectedByPlacement: {},
         spawnPlacementAttempts: 0, spawnPlacementFailures: 0, spawnPlacementFailureReason: {},
         spawnPlacementRetryCount: 0, placementRetryCount: 0, selectedType: null, preferredDistanceTag: null,
+        weightedSelectedType: null, attemptedType: null, successfullyCommittedType: null,
+        placementFailureReason: null,
         fallbackDistanceBandUsed: null, selectedSpawnDistanceTag: {}, fallbackSpawnDistanceBand: {},
         lifecycleTransitions: {}, lifecycleCounts: {}, reservedEnemyCount: 0,
         enteringEnemyCount: 0, nearOffscreenEnemyCount: 0, returningEnemyCount: 0,
@@ -231,6 +255,8 @@
       if (type === "boss") run.bossReached = true;
       run.finalPlayerHp = playerStart.playerHp;
       run.finalPlayerLevel = playerStart.playerLevel;
+      run.encounterTransitions.push({ event: "started", type: data.type,
+        stageId: data.stageId, waveIndex: data.waveIndex, at: timestamp() });
     }
     function recordEncounterFrame({ deltaTime, activeEnemyCount, activeThreat, hp, maxHp,
       nextSpawnGroupIndex, groupDelayElapsed, enemiesByType = {}, enemyOffscreenCount = 0,
@@ -490,15 +516,35 @@
       }),
       recordWaveComing: safe("record Wave Coming", ({ startFill, selectedDelta, delta, target, budgetArea } = {}) => {
         if (!encounter) return;
+        const settling = encounter.data.settlingIntervals.at(-1);
+        if (settling && settling.durationSeconds === null) {
+          settling.endedAt = timestamp();
+          settling.durationSeconds = encounter.data.encounterElapsedTime - settling.startActiveSecond;
+        }
         encounter.data.waveComingStartFill = nonNegative(startFill);
         encounter.data.waveComingSelectedDelta = nonNegative(selectedDelta);
         encounter.data.waveComingDelta = nonNegative(delta);
         encounter.data.waveComingTarget = nonNegative(target);
         encounter.data.waveComingBudgetArea = nonNegative(budgetArea);
+        encounter.data.waveComingIntervals.push({ startedAt: timestamp(), startActiveSecond: encounter.data.encounterElapsedTime,
+          capturedArea: nonNegative(budgetArea), committedArea: 0, refundedArea: 0,
+          remainingArea: nonNegative(budgetArea), closedUnusedArea: 0, closureReason: null,
+          durationSeconds: null });
+      }),
+      recordSpawnTypeSelection: safe("record weighted spawn selection", ({ type } = {}) => {
+        if (!encounter) return;
+        encounter.data.weightedSelectedType = type || null;
+        encounter.data.attemptedType = type || null;
+        increment(encounter.data.weightedSelectionsByType, type);
+        if (type) {
+          encounter.data.selectedTypeHistory.push(type);
+          encounter.data.attemptedTypeHistory.push(type);
+        }
       }),
       recordSpawnPlacementAttempt: safe("record spawn placement attempt", (details = {}) => {
         if (!encounter) return;
         encounter.data.spawnPlacementAttempts++;
+        increment(encounter.data.placementAttemptsByType, details.selectedType);
         encounter.data.selectedType = details.selectedType || encounter.data.selectedType;
         encounter.data.preferredDistanceTag = details.preferredDistanceTag || encounter.data.preferredDistanceTag;
         encounter.data.fallbackDistanceBandUsed = details.fallbackDistanceBandUsed || null;
@@ -513,6 +559,7 @@
         encounter.data.selectedType = details.selectedType || encounter.data.selectedType;
         encounter.data.preferredDistanceTag = details.preferredDistanceTag || encounter.data.preferredDistanceTag;
         encounter.data.spawnPlacementFailures++;
+        encounter.data.placementFailureReason = details.reason || "unknown";
         increment(encounter.data.spawnPlacementFailureReason, details.reason || "unknown");
         increment(encounter.data.spawnTypeRejectedByPlacement, details.selectedType || "unknown");
       }),
@@ -529,6 +576,27 @@
       }),
       recordEncounterPhase: safe("record encounter phase", (details = {}) => {
         if (!encounter) return;
+        const data = encounter.data, second = data.encounterElapsedTime;
+        data.phaseTransitions.push({ from: details.from, to: details.to, activeSecond: second,
+          at: timestamp(), nRef: nonNegative(details.nRef), target: nonNegative(details.target) });
+        if (details.from === "SETTLING") {
+          const current = data.settlingIntervals.at(-1);
+          if (current && current.durationSeconds === null) {
+            current.endedAt = timestamp(); current.durationSeconds = second - current.startActiveSecond;
+          }
+        }
+        if (details.to === "SETTLING") data.settlingIntervals.push({ startedAt: timestamp(),
+          startActiveSecond: second, durationSeconds: null });
+        if (details.from === "WAVE_COMING") {
+          const current = data.waveComingIntervals.at(-1);
+          if (current && current.durationSeconds === null) {
+            current.endedAt = timestamp(); current.durationSeconds = second - current.startActiveSecond;
+            current.committedArea = nonNegative(details.comingCommittedArea);
+            current.remainingArea = nonNegative(details.comingRemainingArea);
+            current.closedUnusedArea = nonNegative(details.comingClosedUnusedArea);
+            current.closureReason = details.comingClosureReason || null;
+          }
+        }
         encounter.data.N_ref = nonNegative(details.nRef);
         encounter.data.K_target = nonNegative(details.target);
         encounter.data.settlingDuration = nonNegative(details.settlingDuration);
@@ -551,6 +619,14 @@
         encounter.data.spawnCreditNormal = nonNegative(controller.normalCredit);
         encounter.data.spawnCreditComing = nonNegative(controller.comingCredit);
         encounter.data.waveComingCommittedArea = nonNegative(controller.comingCommittedArea);
+        encounter.data.waveComingRemainingArea = nonNegative(controller.comingRemainingArea);
+        encounter.data.unusedComingBudget = nonNegative(controller.comingClosedUnusedArea);
+        encounter.data.comingNoProgressDuration = nonNegative(controller.comingNoProgressDuration);
+        encounter.data.comingClosureReason = controller.comingClosureReason || null;
+        if (controller.phase === "SETTLING" && !encounter.data.settlingIntervals.length) {
+          encounter.data.settlingIntervals.push({ startedAt: timestamp(),
+            startActiveSecond: encounter.data.encounterElapsedTime, durationSeconds: null });
+        }
         encounter.data.waveComingPeakProjectedFill = Math.max(encounter.data.waveComingPeakProjectedFill,
           nonNegative(controller.comingPeakProjectedFill));
         encounter.data.effectiveOpeningTarget = nonNegative(effectiveOpeningTarget);
@@ -559,12 +635,35 @@
           nonNegative(managedCount));
         encounter.data.spawnTypeHistory = [...(controller.spawnHistory || [])];
         encounter.data.waveProgressArmed = Boolean(controller.waveProgressArmed);
+        if (encounter.data.waveProgressArmed && encounter.data.waveProgressArmedAtActiveSecond === null) {
+          encounter.data.waveProgressArmedAtActiveSecond = encounter.data.encounterElapsedTime;
+        }
+        const inReadinessBand = encounter.data.projectedFill >= 0.15 - 1e-9 &&
+          encounter.data.projectedFill <= 0.25 + 1e-9;
+        if (inReadinessBand !== encounter.data.readinessBandActive) {
+          encounter.data.readinessBandEvents.push({ event: inReadinessBand ? "enter" : "exit",
+            activeSecond: encounter.data.encounterElapsedTime,
+            projectedFill: encounter.data.projectedFill, phase: controller.phase, at: timestamp() });
+          encounter.data.readinessBandActive = inReadinessBand;
+        }
         encounter.data.N_ref = nonNegative(controller.nRef);
         encounter.data.K_target = nonNegative(controller.target);
         encounter.data.currentWaveProgress = nonNegative(controller.progress);
         encounter.data.settlingDuration = nonNegative(controller.settlingDuration);
         encounter.data.waveProgressReadinessStableTime =
           nonNegative(controller.waveProgressReadinessStableTime);
+        encounter.data.openingReadinessStableTimeMax = Math.max(
+          encounter.data.openingReadinessStableTimeMax,
+          encounter.data.waveProgressReadinessStableTime);
+        encounter.data.openingReadinessHeldHalfSecond = encounter.data.openingReadinessStableTimeMax >= 0.5;
+        const samples = encounter.data.fillSamples;
+        if (samples.length < 3600 && (!samples.length ||
+            encounter.data.encounterElapsedTime - samples.at(-1).activeSecond >= 1)) {
+          samples.push({ activeSecond: encounter.data.encounterElapsedTime,
+            phase: controller.phase, visible: encounter.data.visibleFill,
+            projected: encounter.data.projectedFill, reserved: encounter.data.reservedFill,
+            managedCount: encounter.data.managedRegularEnemyCount });
+        } else if (samples.length >= 3600) encounter.data.fillSamplesTruncated = true;
         encounter.data.waveProgressReadinessBlockedReason =
           controller.waveProgressReadinessBlockedReason || encounter.data.waveProgressReadinessBlockedReason;
         encounter.data.enteringEnemyCount = lifecycleCounts?.ENTERING || 0;
@@ -576,11 +675,14 @@
       }),
       recordContinuousSpawnCommitted: safe("record Continuous Encounter spawn", ({ type, area, phase } = {}) => {
         if (!encounter) return;
+        encounter.data.successfullyCommittedType = type || null;
         if (phase !== "WAVE_COMING") {
           encounter.data.normalRefillEvents++;
           encounter.data.normalRefillRequestedArea += nonNegative(area);
         }
         if (type) {
+          increment(encounter.data.committedSpawnsByType, type);
+          encounter.data.committedTypeHistory.push(type);
           increment(encounter.data.enemyComposition, type);
           if (Array.isArray(encounter.data.actuallySpawnedEnemyTypes) &&
               !encounter.data.actuallySpawnedEnemyTypes.includes(type)) {
@@ -588,10 +690,24 @@
           }
         }
       }),
-      recordDispatchPulse: safe("record dispatch pulse", ({ reservationsCommitted } = {}) => {
+      recordDispatchPulse: safe("record dispatch pulse", ({ phase, reservationsCommitted } = {}) => {
         if (!encounter) return;
         encounter.data.dispatchPulseCount++;
+        if (phase === "NORMAL") encounter.data.normalDispatchCount++;
+        if (phase === "WAVE_COMING") encounter.data.comingDispatchCount++;
         encounter.data.reservationsCommittedByPulse.push(nonNegative(reservationsCommitted));
+      }),
+      recordComingRefund: safe("record Coming reservation refund", ({ area } = {}) => {
+        if (!encounter) return;
+        encounter.data.comingRefundedArea += nonNegative(area);
+        const current = encounter.data.waveComingIntervals.at(-1);
+        if (current) current.refundedArea += nonNegative(area);
+      }),
+      recordIntroductionEvent: safe("record Enemy Introduction event", ({ event, type } = {}) => {
+        if (!run) return;
+        run.introductionEvents.push({ event, type, stageId: encounter?.data.stageId ?? run.stageReached,
+          waveIndex: encounter?.data.waveIndex ?? null,
+          activeSecond: encounter?.data.encounterElapsedTime ?? null, at: timestamp() });
       }),
       recordEnemyEligibility: safe("record Enemy eligibility", (details = {}) => {
         if (!encounter) return;

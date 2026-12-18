@@ -17,8 +17,8 @@
     }
     return value;
   };
-  // game.js currently implements only Boss 1's charge-cycle state machine.
-  const SUPPORTED_BOSS_RUNTIME_IDS = Object.freeze(["boss-1"]);
+  // game.js implements these Boss runtimes; authored stages may reference only these IDs.
+  const SUPPORTED_BOSS_RUNTIME_IDS = Object.freeze(["boss-1", "boss-2-relay-marshal"]);
   const SUPPORTED_STAGE_MECHANIC_IDS = Object.freeze(["combat-variety-v1"]);
 
   function id(value, label) {
@@ -200,20 +200,35 @@
         { stageId: stage.id, bossId: stage.bossId });
     }
     const cycle = boss.chargeCycle;
-    const compatible = SUPPORTED_BOSS_RUNTIME_IDS.includes(stage.bossId) &&
-      Array.isArray(boss.mechanics) && boss.mechanics.length === 1 &&
-      boss.mechanics[0] === "charge-cycle" &&
-      Array.isArray(boss.phases) && boss.phases.length === 4 &&
-      ["chase", "telegraph", "charge", "recovery"].every((phase, index) => boss.phases[index] === phase) &&
+    const commonCompatible = SUPPORTED_BOSS_RUNTIME_IDS.includes(stage.bossId) &&
       Array.isArray(boss.adds) && boss.adds.length === 0 &&
       Array.isArray(boss.supportEnemies) && boss.supportEnemies.length === 0 &&
       ["width", "height", "speed", "hp", "maxHp"].every(key =>
         Number.isFinite(boss.stats?.[key]) && boss.stats[key] > 0) &&
       Number.isFinite(boss.stats?.damage) && boss.stats.damage >= 0 &&
       Number.isFinite(boss.contactCooldown) && boss.contactCooldown > 0 &&
-      ["initialChaseDuration", "chaseDuration", "telegraphDuration", "chargeDuration",
-        "chargeSpeed", "recoveryDuration"].every(key => Number.isFinite(cycle?.[key]) && cycle[key] > 0) &&
       Number.isFinite(boss.analysis?.expectedClearTime);
+    const chargeCompatible = stage.bossId === "boss-1" &&
+      Array.isArray(boss.mechanics) && boss.mechanics.length === 1 &&
+      boss.mechanics[0] === "charge-cycle" &&
+      Array.isArray(boss.phases) && boss.phases.length === 4 &&
+      ["chase", "telegraph", "charge", "recovery"].every((phase, index) => boss.phases[index] === phase) &&
+      ["initialChaseDuration", "chaseDuration", "telegraphDuration", "chargeDuration",
+        "chargeSpeed", "recoveryDuration"].every(key => Number.isFinite(cycle?.[key]) && cycle[key] > 0);
+    const relayCycle = boss.relayCycle;
+    const relayCompatible = stage.bossId === "boss-2-relay-marshal" &&
+      Array.isArray(boss.mechanics) && boss.mechanics.length === 1 &&
+      boss.mechanics[0] === "relay-marshal-cycle" &&
+      Array.isArray(boss.phases) && boss.phases.length === 5 &&
+      ["approach", "ground-warning", "burst-telegraph", "burst", "recovery"]
+        .every((phase, index) => boss.phases[index] === phase) &&
+      ["approachDuration", "groundWarningDuration", "burstTelegraphDuration", "shotSpacing",
+        "recoveryDuration", "preferredRange", "projectileSpeed", "projectileLifetime",
+        "projectileSize", "hazardRadius", "hazardActiveDuration", "hazardDamageInterval",
+        "relayWidth", "relayHeight", "relayHp"].every(key =>
+        Number.isFinite(relayCycle?.[key]) && relayCycle[key] > 0) &&
+      Number.isFinite(relayCycle?.hazardDamage) && relayCycle.hazardDamage > 0;
+    const compatible = commonCompatible && (chargeCompatible || relayCompatible);
     if (!compatible) {
       fail("UNSUPPORTED_BOSS_RUNTIME", `Boss has no compatible live runtime: ${stage.bossId}`,
         { stageId: stage.id, bossId: stage.bossId });

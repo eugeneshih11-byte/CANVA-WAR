@@ -64,6 +64,58 @@ test("multi-Stage lifecycle telemetry is additive and remains in one Run record"
   active.stageEvents[0].event = "mutated";
   assert.equal(telemetry.getCurrentRun().stageEvents[0].event, "stage-start");
 });
+
+test("A/B observations export policy, Type outcomes, Fill readiness, Coming conservation, and transitions", () => {
+  const telemetry = create();
+  telemetry.startRun({ player, battlefieldSeed: 6,
+    rosterPlan: { enabled: true, activePolicy: "capacity-roster-v1", attemptSeed: 6 } });
+  telemetry.startEncounter({ type: "wave", definition: wave, player });
+  telemetry.recordEnemyEligibility({ eligibleTypes: ["normal", "tank"] });
+  telemetry.recordSpawnTypeSelection({ type: "tank" });
+  telemetry.recordSpawnPlacementAttempt({ selectedType: "tank" });
+  telemetry.recordSpawnPlacementFailure({ selectedType: "tank", reason: "no-legal-profile-candidate" });
+  telemetry.recordSpawnTypeSelection({ type: "normal" });
+  telemetry.recordSpawnPlacementAttempt({ selectedType: "normal" });
+  telemetry.recordContinuousSpawnCommitted({ type: "normal", area: 100, phase: "NORMAL" });
+  telemetry.recordDispatchPulse({ phase: "NORMAL", reservationsCommitted: 1 });
+  telemetry.recordEncounterFrame({ deltaTime: 1, activeEnemyCount: 1, activeThreat: 1,
+    hp: 10, maxHp: 10 });
+  const controller = { phase: "SETTLING", normalCredit: 0, comingCredit: 0,
+    comingCommittedArea: 0, comingRemainingArea: 0, comingClosedUnusedArea: 0,
+    comingPeakProjectedFill: 0, waveProgressReadinessStableTime: 0.5,
+    pendingReservations: [], waveProgressArmed: true, nRef: 5, target: 5 };
+  telemetry.recordContinuousFrame({ deltaTime: 1, fill: { visibleFill: 0.2,
+    projectedFill: 0.2, reservedFill: 0 }, controller, managedCount: 1 });
+  telemetry.recordWaveComing({ budgetArea: 300, startFill: 0.2 });
+  telemetry.recordDispatchPulse({ phase: "WAVE_COMING", reservationsCommitted: 1 });
+  telemetry.recordComingRefund({ area: 50 });
+  telemetry.recordEncounterFrame({ deltaTime: 2, activeEnemyCount: 1, activeThreat: 1,
+    hp: 10, maxHp: 10 });
+  telemetry.recordEncounterPhase({ from: "WAVE_COMING", to: "SETTLING",
+    comingCommittedArea: 150, comingRemainingArea: 0, comingClosedUnusedArea: 150,
+    comingClosureReason: "stall-timeout", nRef: 5 });
+  telemetry.recordIntroductionEvent({ event: "cancelled", type: "tank" });
+  const report = telemetry.getRunReport().runs[0];
+  const observed = report.encounters[0];
+  assert.deepEqual([report.activeRosterPolicy, report.attemptSeed], ["capacity-roster-v1", 6]);
+  assert.deepEqual(observed.eligibleEnemyTypes, ["normal", "tank"]);
+  assert.deepEqual(observed.selectedTypeHistory, ["tank", "normal"]);
+  assert.deepEqual(observed.attemptedTypeHistory, ["tank", "normal"]);
+  assert.deepEqual(observed.committedTypeHistory, ["normal"]);
+  assert.equal(observed.spawnTypeRejectedByPlacement.tank, 1);
+  assert.equal(observed.placementAttemptsByType.tank, 1);
+  assert.equal(observed.openingReadinessHeldHalfSecond, true);
+  assert.equal(observed.waveProgressArmedAtActiveSecond, 1);
+  assert.equal(observed.readinessBandEvents[0].event, "enter");
+  assert.equal(observed.waveComingIntervals[0].durationSeconds, 2);
+  assert.deepEqual([observed.waveComingIntervals[0].capturedArea,
+    observed.waveComingIntervals[0].committedArea,
+    observed.waveComingIntervals[0].refundedArea,
+    observed.waveComingIntervals[0].closedUnusedArea], [300, 150, 50, 150]);
+  assert.equal(observed.waveComingIntervals[0].closureReason, "stall-timeout");
+  assert.deepEqual([observed.normalDispatchCount, observed.comingDispatchCount], [1, 1]);
+  assert.equal(report.introductionEvents[0].event, "cancelled");
+});
 test("Equipment telemetry is additive, encounter-scoped, and exported with final state", () => {
   const telemetry = create();
   const equipmentPlayer = { ...player, equipment: { equipped: {
@@ -723,6 +775,31 @@ test("combat-pass telemetry observes density, onboarding, collision, loadout, an
     primaryExplosionTargets: 3, clusterExplosions: 3, clusterExplosionTargets: 3,
     siegeBloomBlasts: 1, siegeBloomTargets: 4,
     chainReactionCommittedAttacks: 1, chainReactionClusterExplosions: 3 });
+});
+
+test("spawn selection and Coming closure observations remain additive", () => {
+  const telemetry = create();
+  telemetry.startRun({ player });
+  telemetry.startEncounter({ type: "wave", definition: wave, player });
+  telemetry.recordSpawnTypeSelection({ type: "normal" });
+  telemetry.recordSpawnPlacementFailure({ selectedType: "normal", reason: "no-legal-profile-candidate" });
+  telemetry.recordContinuousSpawnCommitted({ type: "fast", area: 1600, phase: "WAVE_COMING" });
+  telemetry.recordContinuousFrame({ deltaTime: 0.15,
+    fill: { visibleFill: 0, spawnReservedFill: 0, returnReservedFill: 0,
+      reservedFill: 0, projectedFill: 0 },
+    controller: { comingCommittedArea: 1600, comingRemainingArea: 0,
+      comingClosedUnusedArea: 5000, comingNoProgressDuration: 3,
+      comingClosureReason: "no-durable-spawn-progress", spawnHistory: ["fast"],
+      pendingReservations: [] }, lifecycleCounts: {} });
+  const encounter = currentEncounter(telemetry);
+  assert.equal(encounter.weightedSelectedType, "normal");
+  assert.equal(encounter.attemptedType, "normal");
+  assert.equal(encounter.successfullyCommittedType, "fast");
+  assert.equal(encounter.placementFailureReason, "no-legal-profile-candidate");
+  assert.equal(encounter.unusedComingBudget, 5000);
+  assert.equal(encounter.comingNoProgressDuration, 3);
+  assert.equal(encounter.comingClosureReason, "no-durable-spawn-progress");
+  assert.equal(encounter.selectedType, "normal");
 });
 
 test("Burst telemetry keeps committed sequence, Execution, follow-up, cancellation, and switch counters distinct", () => {

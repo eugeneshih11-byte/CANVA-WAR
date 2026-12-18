@@ -4,7 +4,7 @@ require("../encounters.js");
 const Continuous = require("../continuous-encounter.js");
 const { RosterPlanError, generateAttemptRosterPlan: generate } = require("../roster-planner.js");
 
-const catalog = globalThis.Encounters.ENEMIES;
+const catalog = globalThis.Encounters.ARCADE_ENEMIES;
 const allIds = Object.keys(catalog);
 const threeStage = {
   catalog,

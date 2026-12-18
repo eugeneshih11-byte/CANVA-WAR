@@ -7,7 +7,7 @@ const Planner = require("../roster-planner.js");
 const RunDefinitions = require("../run-definitions.js");
 const Integration = require("../roster-integration.js");
 
-const catalog = globalThis.Encounters.ENEMIES;
+const catalog = globalThis.Encounters.ARCADE_ENEMIES;
 const stage = globalThis.Encounters.STAGES[0];
 const create = (seed = 785540978, overrides = {}) => Integration.createAttemptPlan({
   catalog, stageDefinition: stage, continuous: Continuous, planner: Planner, seed, ...overrides
@@ -40,6 +40,61 @@ test("roster integration requires both explicit Playtest flags", () => {
     "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1"), false);
   assert.equal(Integration.isThreeStageEnabled(
     "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&threeStage=1"), true);
+  const stageTwoSearch = "?playtest=1&rosterPlan=1&multiStage=1&stageReward=1&threeStage=1";
+  assert.equal(Integration.isStageTwoCombatEnabled(stageTwoSearch), false);
+  assert.equal(Integration.isStageTwoCombatEnabled(`${stageTwoSearch}&stage2Combat=1`), true);
+  assert.equal(Integration.isStageTwoCombatEnabled("?playtest=1&stage2Combat=1"), false);
+  assert.equal(Integration.isStageTwoBossEnabled(stageTwoSearch), false);
+  assert.equal(Integration.isStageTwoBossEnabled(`${stageTwoSearch}&stage2Boss=1`), false);
+  assert.equal(Integration.isStageTwoBossEnabled(`${stageTwoSearch}&stage2Combat=1&stage2Boss=1`), true);
+  assert.equal(Integration.isStageTwoBossEnabled("?stage2Boss=1"), false);
+});
+
+test("Relay Marshal fixture changes only the Stage 2 Boss and validates its live runtime", () => {
+  const baseline = Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+    { stageTwoCombat: true });
+  const fixture = Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+    { stageTwoCombat: true, stageTwoBoss: true });
+  assert.deepEqual(fixture.runtimeStages.map(entry => entry.boss),
+    ["boss-1", "boss-2-relay-marshal", "boss-1"]);
+  assert.deepEqual(fixture.runtimeStages.map(entry => entry.id),
+    baseline.runtimeStages.map(entry => entry.id));
+  assert.deepEqual(fixture.registry.stages["stage-2-technical"].eligibleEnemyIds,
+    baseline.registry.stages["stage-2-technical"].eligibleEnemyIds);
+  assert.equal(fixture.registry.stages["stage-2-technical"].bossId, "boss-2-relay-marshal");
+  const options = { catalog, battlefields: globalThis.Battlefields.DEFINITIONS,
+    bosses: globalThis.Encounters.BOSSES, continuous: Continuous, planner: Planner,
+    runDefinitions: RunDefinitions, seed: 785540978 };
+  const prior = Integration.createThreeStageTechnicalPlan({ ...options, fixture: baseline });
+  const plan = Integration.createThreeStageTechnicalPlan({ ...options, fixture });
+  assert.deepEqual(plan.runRoster, prior.runRoster);
+  assert.deepEqual(plan.stages, prior.stages);
+  assert.equal(plan.definitionVersion, "stage2-combat-boss2-v1");
+  assert.notEqual(plan.planId, prior.planId);
+  const incompatibleBosses = { ...options.bosses,
+    "boss-2-relay-marshal": { ...options.bosses["boss-2-relay-marshal"],
+      relayCycle: { ...options.bosses["boss-2-relay-marshal"].relayCycle, shotSpacing: 0 } } };
+  assert.throws(() => Integration.createThreeStageTechnicalPlan({ ...options,
+    fixture, bosses: incompatibleBosses }), error => error.code === "UNSUPPORTED_BOSS_RUNTIME");
+  assert.throws(() => Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+    { stageTwoBoss: true }), error => error.code === "INVALID_STAGE_TWO_BOSS_CONFIG");
+});
+
+test("capacity Stage 1 adapter replays the existing 4/4/5 fixture for the manual A/B seeds", () => {
+  for (const seed of [785540978, 6, 8]) {
+    const options = { stageDefinition: stage, catalog,
+      battlefields: globalThis.Battlefields.DEFINITIONS, bosses: globalThis.Encounters.BOSSES,
+      continuous: Continuous, planner: Planner, runDefinitions: RunDefinitions, seed };
+    const first = Integration.createCapacityStageOnePlan(options);
+    const replay = Integration.createCapacityStageOnePlan(options);
+    assert.deepEqual(first, replay);
+    assert.equal(first.seed, seed);
+    assert.equal(first.policyVersion, Planner.CAPACITY_ROSTER_POLICY);
+    assert.equal(first.stages[0].stageId, stage.id);
+    assert.deepEqual(first.stages.map(item => item.roster.length), [4, 4, 5]);
+    assert.deepEqual(first.stages.map(item => item.waveEligibility.map(types => types.length)),
+      [[2, 2, 3, 4, 4], [2, 2, 3, 4, 4], [3, 3, 4, 5, 5]]);
+  }
 });
 
 test("three-Stage technical fixture uses formal registry and preflights every live Stage", () => {
@@ -63,6 +118,58 @@ test("three-Stage technical fixture uses formal registry and preflights every li
     "boss-1": { ...options.bosses["boss-1"], adds: ["normal"] } };
   assert.throws(() => Integration.createThreeStageTechnicalPlan({ ...options,
     bosses: incompatibleBosses }), error => error.code === "UNSUPPORTED_BOSS_RUNTIME");
+});
+
+test("opt-in Stage 2 combat schedule preserves the seeded Stage 1 and 3 technical plans", () => {
+  const options = { catalog, battlefields: globalThis.Battlefields.DEFINITIONS,
+    bosses: globalThis.Encounters.BOSSES, continuous: Continuous, planner: Planner,
+    runDefinitions: RunDefinitions, seed: 785540978 };
+  const baseline = Integration.createThreeStageTechnicalPlan({ ...options,
+    fixture: Integration.createThreeStageTechnicalFixture(stage, RunDefinitions) });
+  const fixture = Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+    { stageTwoCombat: true });
+  const authored = Integration.createThreeStageTechnicalPlan({ ...options, fixture });
+  assert.deepEqual(Integration.createThreeStageTechnicalPlan({ ...options, fixture }), authored);
+  assert.deepEqual(authored.runRoster, baseline.runRoster);
+  assert.deepEqual(authored.stages[0], baseline.stages[0]);
+  assert.deepEqual(authored.stages[2], baseline.stages[2]);
+  assert.deepEqual(authored.stages[1].waveEligibility, [
+    ["normal", "gunner"],
+    ["normal", "gunner", "denier"],
+    ["normal", "gunner", "denier", "support"],
+    ["normal", "gunner", "denier", "support", "fast"],
+    ["normal", "gunner", "denier", "support", "fast"]
+  ]);
+  assert.notEqual(authored.planId, baseline.planId);
+  assert.equal(authored.experimentId, "stage2-combat-v1");
+  assert.equal(Object.isFrozen(authored.stages[1].waveEligibility[0]), true);
+  assert.equal(authored.stages[1].waveEligibility[1].includes("support"), false);
+  assert.equal(authored.stages[1].waveEligibility[2].includes("denier"), true);
+  const alternative = Integration.createThreeStageTechnicalPlan({ ...options,
+    fixture, seed: 7 });
+  assert.ok(alternative.runRoster.includes("denier"));
+  assert.deepEqual(alternative.stages[1].waveEligibility, authored.stages[1].waveEligibility);
+  assert.deepEqual(Integration.createThreeStageTechnicalPlan({ ...options,
+    fixture, seed: 7 }), alternative);
+});
+
+test("authored Stage 2 fallback covers its Run roster and retains Stage 3 Fill preflight", () => {
+  const fixture = Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+    { stageTwoCombat: true });
+  const options = { fixture, catalog, battlefields: globalThis.Battlefields.DEFINITIONS,
+    bosses: globalThis.Encounters.BOSSES, continuous: Continuous, planner: Planner,
+    runDefinitions: RunDefinitions };
+  for (const seed of [0, 7, 14, 785540978]) {
+    const plan = Integration.createThreeStageTechnicalPlan({ ...options, seed });
+    assert.deepEqual(plan.stages[1].waveEligibility.map(types => types.length),
+      [2, 3, 4, 5, 5], `seed ${seed}`);
+    assert.ok(plan.stages[1].roster.every(type => plan.runRoster.includes(type)), `seed ${seed}`);
+    const covered = new Set(plan.stages.flatMap(stage => stage.roster));
+    assert.ok(plan.runRoster.every(type => covered.has(type)), `seed ${seed}`);
+  }
+  assert.throws(() => Integration.createThreeStageTechnicalPlan({ ...options,
+    seed: 15 }), error => error.code === "INSUFFICIENT_FILL_CAPACITY" &&
+      error.details.stageId === "stage-3-technical");
 });
 
 test("technical two-Stage planning validates both runtime Stages and derives stable Stage seeds", () => {
@@ -107,6 +214,13 @@ test("planning consumes none of the Continuous Encounter RNG streams", () => {
   const planned = Continuous.createController({ waveCount: 5, seed: 91 });
   const untouched = Continuous.createController({ waveCount: 5, seed: 91 });
   create(91);
+  Integration.createThreeStageTechnicalPlan({
+    fixture: Integration.createThreeStageTechnicalFixture(stage, RunDefinitions,
+      { stageTwoCombat: true }), catalog,
+    battlefields: globalThis.Battlefields.DEFINITIONS,
+    bosses: globalThis.Encounters.BOSSES, continuous: Continuous,
+    planner: Planner, runDefinitions: RunDefinitions, seed: 7
+  });
   assert.equal(planned.typeRng(), untouched.typeRng());
   assert.equal(planned.positionRng(), untouched.positionRng());
   assert.equal(planned.comingRng(), untouched.comingRng());

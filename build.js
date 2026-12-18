@@ -112,8 +112,53 @@
         1: ["Pellet spacing +3°"],
         2: ["Pellet spacing +3°"]
       }
+    },
+    "bench-rest": {
+      id: "bench-rest", name: "Bench Rest", displayName: "Twin — Bench Rest",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "twin", maxRank: 2,
+      description: "Moves the parallel lanes closer together",
+      effectLinesByRank: { 1: ["Lane spacing 18px"], 2: ["Lane spacing 12px"] },
+      campaignEffectsByRank: { 1: { laneSpacing: 18 }, 2: { laneSpacing: 12 } }
+    },
+    accelerator: {
+      id: "accelerator", name: "Accelerator", displayName: "Needle — Accelerator",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "needle", maxRank: 2,
+      description: "Reaches full distance charge sooner",
+      effectLinesByRank: { 1: ["Full charge at 285px"], 2: ["Full charge at 230px"] },
+      campaignEffectsByRank: { 1: { fullChargeDistance: 285 }, 2: { fullChargeDistance: 230 } }
+    },
+    "packed-canister": {
+      id: "packed-canister", name: "Packed Canister", displayName: "Flak — Packed Canister",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "flak", maxRank: 2,
+      description: "Increases the number of shards in each ring",
+      effectLinesByRank: { 1: ["8 shards per ring"], 2: ["10 shards per ring"] },
+      campaignEffectsByRank: { 1: { shardCount: 8 }, 2: { shardCount: 10 } }
+    },
+    "wide-winding": {
+      id: "wide-winding", name: "Wide Winding", displayName: "Helix — Wide Winding",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "helix", maxRank: 2,
+      description: "Increases the lateral reach of each winding path",
+      effectLinesByRank: { 1: ["18px maximum lateral offset"], 2: ["24px maximum lateral offset"] },
+      campaignEffectsByRank: { 1: { waveAmplitude: 18 }, 2: { waveAmplitude: 24 } }
+    },
+    "dense-trail": {
+      id: "dense-trail", name: "Dense Trail", displayName: "Comet Cannon — Dense Trail",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "comet-cannon", maxRank: 2,
+      description: "Places explosive trail nodes closer together",
+      effectLinesByRank: { 1: ["Trail nodes every 90px"], 2: ["Trail nodes every 75px"] },
+      campaignEffectsByRank: { 1: { nodeSpacing: 90 }, 2: { nodeSpacing: 75 } }
+    },
+    "polished-faces": {
+      id: "polished-faces", name: "Polished Faces", displayName: "Prism — Polished Faces",
+      category: REWARD_CATEGORIES.WEAPON_MOD, weaponId: "prism", maxRank: 2,
+      description: "Lets the main round reflect from more surfaces",
+      effectLinesByRank: { 1: ["2 reflections per round"], 2: ["3 reflections per round"] },
+      campaignEffectsByRank: { 1: { ricochetCount: 2 }, 2: { ricochetCount: 3 } }
     }
   });
+  const CAMPAIGN_MODS_BY_WEAPON_ID = freeze(Object.fromEntries(Object.values(WEAPON_MODS)
+    .filter(mod => mod.campaignEffectsByRank)
+    .map(mod => [mod.weaponId, mod])));
   const WEAPON_EVOLUTIONS = freeze({
     "cyclone-blade": {
       id: "cyclone-blade", name: "Cyclone Blade", displayName: "Arc Blade — Cyclone Blade",
@@ -164,6 +209,72 @@
       ]),
       description: "Scatter pellets amplify by each attack's distinct target order",
       effectLines: ["Distinct targets: 1.00× → 1.30×"]
+    },
+    duplex: {
+      id: "duplex", name: "Duplex", displayName: "Twin — Duplex",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "twin", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "twin", id: "bench-rest", rank: 2 },
+        { kind: "shared-upgrade", id: "rapid-fire", rank: 2 }
+      ],
+      description: "The second round of a pair deals bonus damage if both rounds hit the same enemy",
+      effectLines: ["Second same-target hit: 1.35× damage"],
+      campaignEffects: { pairedHitMultiplier: 1.35 }
+    },
+    throughline: {
+      id: "throughline", name: "Throughline", displayName: "Needle — Throughline",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "needle", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "needle", id: "accelerator", rank: 2 },
+        { kind: "shared-upgrade", id: "heavy-shot", rank: 2 }
+      ],
+      description: "Full charge extends the round's traversal capacity",
+      effectLines: ["At full charge: +2 Pierce"],
+      campaignEffects: { chargedBonusPierce: 2 }
+    },
+    afterburst: {
+      id: "afterburst", name: "Afterburst", displayName: "Flak — Afterburst",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "flak", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "flak", id: "packed-canister", rank: 2 },
+        { kind: "shared-upgrade", id: "rapid-fire", rank: 2 }
+      ],
+      description: "A second shard ring fires between the first ring's angles",
+      effectLines: ["After 0.16s: second ring at 50% shard damage"],
+      campaignEffects: { secondaryRingDelay: 0.16, secondaryRingDamageMultiplier: 0.5 }
+    },
+    "resonant-crests": {
+      id: "resonant-crests", name: "Resonant Crests", displayName: "Helix — Resonant Crests",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "helix", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "helix", id: "wide-winding", rank: 2 },
+        { kind: "shared-upgrade", id: "heavy-shot", rank: 2 }
+      ],
+      description: "Hits near the outside of each winding path deal bonus damage",
+      effectLines: ["At 16px or more from the aim line: 1.40× damage"],
+      campaignEffects: { crestOffset: 16, crestDamageMultiplier: 1.4 }
+    },
+    "overlapping-wake": {
+      id: "overlapping-wake", name: "Overlapping Wake", displayName: "Comet Cannon — Overlapping Wake",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "comet-cannon", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "comet-cannon", id: "dense-trail", rank: 2 },
+        { kind: "shared-upgrade", id: "rapid-fire", rank: 2 }
+      ],
+      description: "Widens each trail blast so adjacent nodes' blast areas overlap",
+      effectLines: ["Trail blast radius increases from 34px to 48px"],
+      campaignEffects: { nodeRadius: 48 }
+    },
+    "spectrum-fork": {
+      id: "spectrum-fork", name: "Spectrum Fork", displayName: "Prism — Spectrum Fork",
+      category: REWARD_CATEGORIES.WEAPON_EVOLUTION, weaponId: "prism", maxRank: 1,
+      requirements: [
+        { kind: "weapon-mod", weaponId: "prism", id: "polished-faces", rank: 2 },
+        { kind: "shared-upgrade", id: "heavy-shot", rank: 2 }
+      ],
+      description: "The first reflection releases one angled branch in addition to the main round",
+      effectLines: ["First reflection: 24° branch at 55% of reflected damage"],
+      campaignEffects: { forkAngleDegrees: 24, forkDamageMultiplier: 0.55 }
     }
   });
   const COMBOS = freeze({
@@ -332,9 +443,10 @@
   function canSelectUpgrade(state, id, baseWeapon = Weapons.STARTER) {
     return canSelectReward(state, id, baseWeapon);
   }
-  function generateRewardChoices(state, count = 3, rng = Math.random, loadout = [Weapons.STARTER.id]) {
+  function generateRewardChoices(state, count = 3, rng = Math.random, loadout = [Weapons.STARTER.id], excluded = []) {
     const wanted = Math.max(0, Math.trunc(Number.isFinite(count) ? count : 0));
-    const pool = REWARD_LIST.filter(reward => canSelectReward(state, reward.id, loadout));
+    const pool = REWARD_LIST.filter(reward =>
+      !excluded.includes(reward.id) && canSelectReward(state, reward.id, loadout));
     if (wanted >= pool.length) return pool.slice();
     const choices = [];
     while (choices.length < wanted) {
@@ -391,6 +503,19 @@
       speed: source.speed * (1 + 0.08 * getPassiveRank(state, "swift-feet")),
       damage: source.damage + getSharedUpgradeRank(state, "heavy-shot") };
   }
+  function resolveCampaignWeaponEffects(baseWeapon, state) {
+    const mod = CAMPAIGN_MODS_BY_WEAPON_ID[baseWeapon.id];
+    const modRank = getWeaponModRank(state, baseWeapon.id, mod.id);
+    const evolutionId = getWeaponEvolution(state, baseWeapon.id);
+    return {
+      evolutionId,
+      campaignEffects: {
+        ...baseWeapon.campaignEffects,
+        ...mod.campaignEffectsByRank[modRank],
+        ...WEAPON_EVOLUTIONS[evolutionId]?.campaignEffects
+      }
+    };
+  }
   function resolveWeaponStats(baseWeapon, state, basePlayer = PLAYER_BASE_STATS) {
     const rapid = isUpgradeCompatible(baseWeapon, "rapid-fire") ? getSharedUpgradeRank(state, "rapid-fire") : 0;
     const heavy = isUpgradeCompatible(baseWeapon, "heavy-shot") ? getSharedUpgradeRank(state, "heavy-shot") : 0;
@@ -401,8 +526,11 @@
     const deepBore = getWeaponModRank(state, baseWeapon.id, "deep-bore");
     const widePattern = getWeaponModRank(state, baseWeapon.id, "wide-pattern");
     const resolvedSpreadDegrees = split > 0 ? 12 : baseWeapon.spreadDegrees;
+    const campaignWeapon = Boolean(CAMPAIGN_MODS_BY_WEAPON_ID[baseWeapon.id]);
+    // Campaign weapons scale Player Damage by their calibrated per-hit damage.
+    const damageScale = campaignWeapon ? baseWeapon.damage / PLAYER_BASE_STATS.damage : 1;
     return { ...baseWeapon,
-      damage: playerDamage * splitDefinition.damageMultipliers[split],
+      damage: playerDamage * damageScale * splitDefinition.damageMultipliers[split],
       playerDamage,
       fireRate: Math.min(Weapons.MAX_FIRE_RATE, baseWeapon.fireRate * Math.max(0, 1 + 0.20 * rapid - 0.08 * heavy)),
       bulletSize: (baseWeapon.bulletSize || 0) + heavy,
@@ -430,7 +558,8 @@
       ...(baseWeapon.id === "scatter" ? {
         evolutionId: getWeaponEvolution(state, baseWeapon.id),
         scatterEffects: getScatterEffectProfile(state)
-      } : {}) };
+      } : {}),
+      ...(campaignWeapon ? resolveCampaignWeaponEffects(baseWeapon, state) : {}) };
   }
   function getArcBladeSweep(state, attackNumber) {
     const evolved = getWeaponEvolution(state, "arc-blade") === "cyclone-blade";

@@ -7,7 +7,7 @@ const Planner = require("../roster-planner.js");
 const Integration = require("../roster-integration.js");
 const Definitions = require("../run-definitions.js");
 
-const catalog = globalThis.Encounters.ENEMIES;
+const catalog = globalThis.Encounters.ARCADE_ENEMIES;
 const battlefields = globalThis.Battlefields.DEFINITIONS;
 const bosses = globalThis.Encounters.BOSSES;
 const allIds = Object.keys(catalog);

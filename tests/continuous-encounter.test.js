@@ -13,6 +13,16 @@ const visibleEnemy = (lifecycle = Continuous.LIFECYCLES.ACTIVE) => ({
   hp: 1, lifecycle, countsTowardEncounterProgress: true
 });
 
+test("new specialists share their definition cap between static capacity and live dispatch", () => {
+  const definitions = { future: { visualWidth: 44, visualHeight: 50, mechanicSafetyCap: 2 } };
+  const types = ["future"];
+  const enemies = [{ hp: 1, type: "future" }, { hp: 1, type: "future" }];
+  assert.equal(Continuous.maximumPoolFill(types, definitions), 4400 / Continuous.capacityArea());
+  assert.deepEqual(Continuous.legalTypes({ types, definitions, enemies, projectedFill: 0.1 }), []);
+  enemies[0].hp = 0;
+  assert.deepEqual(Continuous.legalTypes({ types, definitions, enemies, projectedFill: 0.1 }), types);
+});
+
 test("Fill capacity and additive visible occupancy use visual footprints", () => {
   const expected = 800 * 600 - Math.PI * 100 ** 2;
   assert.equal(Continuous.capacityArea(), expected);
@@ -312,4 +322,51 @@ test("managed regular-enemy accounting is capped at 40 without phantom reservati
   enemies[0].lifecycle = Continuous.LIFECYCLES.DEAD;
   assert.equal(Continuous.managedRegularEnemyCount(enemies, 1), 39);
   assert.equal(Continuous.canReserveManagedEnemy(enemies, 1), true);
+});
+
+test("Coming closes only unused area after three active seconds without durable spawn progress", () => {
+  const controller = Continuous.createController({ waveCount: 5 });
+  const budget = Continuous.beginWaveComing(controller, 0, () => 0.5);
+  const fill = fillAt(0);
+  controller.comingCredit = 10000;
+  const pending = Continuous.commitSpawn(controller, "normal", 3136);
+  controller.pendingReservations.push({ reservation: pending });
+  Continuous.updateController(controller, 4, fill, [], viewport);
+  assert.equal(controller.phase, Continuous.PHASES.WAVE_COMING);
+  assert.equal(controller.comingNoProgressDuration, 0);
+  assert.equal(budget, controller.comingCommittedArea + controller.comingRemainingArea);
+
+  controller.pendingReservations.length = 0;
+  Continuous.cancelSpawn(controller, pending);
+  assert.equal(controller.comingCommittedArea, 0);
+  assert.equal(controller.comingRemainingArea, budget);
+  Continuous.updateController(controller, 2.9, fill, [], viewport);
+  assert.equal(controller.phase, Continuous.PHASES.WAVE_COMING);
+  Continuous.updateController(controller, 0.1, fill, [], viewport);
+  assert.equal(controller.phase, Continuous.PHASES.SETTLING);
+  assert.equal(controller.comingClosedUnusedArea, budget);
+  assert.equal(controller.comingClosureReason, "no-durable-spawn-progress");
+  assert.equal(Continuous.closeComingUnused(controller, "duplicate"), false);
+  assert.equal(controller.comingClosedUnusedArea, budget);
+});
+
+test("only established Coming spawns reset the no-progress clock", () => {
+  const controller = Continuous.createController({ waveCount: 5 });
+  const budget = Continuous.beginWaveComing(controller, 0, () => 0.5);
+  Continuous.updateController(controller, 2.5, fillAt(0), [], viewport);
+  controller.comingCredit = 10000;
+  const pending = Continuous.commitSpawn(controller, "normal", 3136);
+  controller.pendingReservations.push({ reservation: pending });
+  Continuous.updateController(controller, 10, fillAt(0), [], viewport);
+  assert.equal(controller.comingNoProgressDuration, 2.5);
+  assert.equal(Continuous.closeComingUnused(controller, "pending"), false);
+  controller.pendingReservations.length = 0;
+  assert.equal(Continuous.establishSpawn(controller, pending), true);
+  assert.equal(controller.comingNoProgressDuration, 0);
+  assert.equal(Continuous.establishSpawn(controller, pending), false);
+  Continuous.updateController(controller, 3, fillAt(0), [], viewport);
+  assert.equal(controller.comingCommittedArea, 3136);
+  assert.equal(controller.comingClosedUnusedArea, budget - 3136);
+  assert.equal(budget, controller.comingCommittedArea + controller.comingRemainingArea +
+    controller.comingClosedUnusedArea);
 });

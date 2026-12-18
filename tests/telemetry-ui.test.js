@@ -21,6 +21,7 @@ class Element {
   focus() {}
   select() {}
   click() { return this.listeners.click?.(); }
+  remove() { this.removed = true; }
 }
 
 function descendants(node) {
@@ -37,13 +38,15 @@ function loadUi(encounters, bridge = null) {
   const body = new Element("body");
   const canvasArea = new Element("div");
   const gameView = new Element("main");
-  body.append(canvasArea, gameView);
+  const resultsActions = new Element("footer");
+  body.append(canvasArea, gameView, resultsActions);
   const document = {
     body,
     createElement(tagName) { return new Element(tagName); },
     querySelector(selector) {
-      assert.equal(selector, ".canvas-area");
-      return canvasArea;
+      if (selector === ".canvas-area") return canvasArea;
+      if (selector === ".results-actions") return resultsActions;
+      assert.fail(`unexpected selector ${selector}`);
     },
     getElementById(id) {
       assert.equal(id, "gameView");
@@ -82,7 +85,7 @@ function loadUi(encounters, bridge = null) {
     .find(node => node.tagName === "BUTTON" && node.textContent === "CLOSE REPORT");
   assert.ok(panel);
   assert.ok(closeButton);
-  return { body, gameView, run, telemetry, viewButton, panel, closeButton,
+  return { body, gameView, resultsActions, run, telemetry, viewButton, panel, closeButton, context,
     nodes() { return descendants(body); } };
 }
 
@@ -199,4 +202,34 @@ test("relay controls expose live status, retry, and manual download actions", ()
   listener({ queueCount: 0, message: "Telemetry acknowledged." });
   assert.equal(retry.hidden, true);
   assert.equal(transport.textContent, "Telemetry acknowledged.");
+});
+
+test("dedicated Run export labels the current A/B report even with a queued bridge", () => {
+  const fixture = loadUi([encounter({ outcome: "clear" })], {
+    enabled: true, getStatus() { return { queueCount: 1 }; },
+    subscribe() {}, downloadPending() { throw new Error("queued bridge must not be used"); }
+  });
+  fixture.run.activeRosterPolicy = "capacity-roster-v1";
+  fixture.run.attemptSeed = 785540978;
+  let downloadedBlob = null, revoked = false;
+  fixture.context.Blob = Blob;
+  fixture.context.URL = { createObjectURL(blob) { downloadedBlob = blob; return "blob:test"; },
+    revokeObjectURL() { revoked = true; } };
+  fixture.context.setTimeout = callback => callback();
+  const download = fixture.nodes().find(node => node.tagName === "BUTTON" &&
+    node.textContent === "DOWNLOAD RUN JSON");
+  assert.ok(download);
+  download.click();
+  assert.ok(downloadedBlob);
+  assert.equal(revoked, true);
+  const anchor = fixture.nodes().find(node => node.tagName === "A");
+  assert.equal(anchor.download,
+    "canva-war-capacity-roster-v1-seed-785540978-run-1.json");
+  assert.equal(anchor.href, "blob:test");
+  const resultsDownload = fixture.resultsActions.children.find(node =>
+    node.tagName === "BUTTON" && node.textContent === "DOWNLOAD RUN JSON");
+  assert.ok(resultsDownload);
+  assert.equal(resultsDownload.hidden, false);
+  resultsDownload.click();
+  assert.equal(fixture.nodes().filter(node => node.tagName === "A").length, 2);
 });
